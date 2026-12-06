@@ -1,0 +1,7 @@
+data.json
+data.json.tmp
+.env
+.streamlit/secrets.toml
+*.xlsx
+*.csv
+__pycache__/
