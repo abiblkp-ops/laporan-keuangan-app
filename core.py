@@ -12,7 +12,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter as L
 from PIL import Image, ImageOps
 
-TUJUAN = ["PROB", "LMJ", "MANGLI", "KAMPUS"]
+TUJUAN = ["PROB 1", "PROB 2", "LMJ", "MANGLI", "KAMPUS"]
 OCR = "Dari foto (OCR)"
 KOLOM = ["tgl", "akun", "produk", "qty", "harga", "laporan", "sumber",
          "raw_tgl", "raw_produk", "raw_qty", "raw_harga", "raw_laporan", "kunci"]
@@ -29,8 +29,10 @@ DEF_VARIAN = [
     ]
 ]
 DEF_AKUN = [
-    {"nama": "PROB 1", "tujuan": "PROB"}, {"nama": "PROB 2", "tujuan": "PROB"},
-    {"nama": "LMJ", "tujuan": "LMJ"}, {"nama": "MANGLI", "tujuan": "MANGLI"},
+    {"nama": "PROB 1", "tujuan": "PROB 1"},
+    {"nama": "PROB 2", "tujuan": "PROB 2"},
+    {"nama": "LMJ", "tujuan": "LMJ"},
+    {"nama": "MANGLI", "tujuan": "MANGLI"},
     {"nama": "KAMPUS", "tujuan": "KAMPUS"},
 ]
 
@@ -249,45 +251,139 @@ def kembalikan(df, idx):
 
 
 # ---------- Excel ----------
+def _normalisasi_tujuan(akun_nama, tujuan_map):
+    nama_up = str(akun_nama or "").strip().upper()
+    t = str(tujuan_map.get(akun_nama, "")).strip().upper()
+    if t in TUJUAN:
+        return t
+    if nama_up in ("PROB 1", "PROB1"):
+        return "PROB 1"
+    if nama_up in ("PROB 2", "PROB2"):
+        return "PROB 2"
+    if nama_up in TUJUAN:
+        return nama_up
+    return t or "KAMPUS"
+
+
 def build_xlsx(df, lap, varian, akun):
-    d = df[df["laporan"] == lap]
+    d = df[df["laporan"] == lap].copy()
     tujuan_akun = {a["nama"]: a["tujuan"] for a in akun}
-    prod = {}
-    for _, r in d.sort_values("tgl", kind="stable").iterrows():
-        p = prod.setdefault(r["produk"], {"h": 0, "q": {}})
-        t = tujuan_akun.get(r["akun"], "KAMPUS")
-        p["q"][t] = p["q"].get(t, 0) + int(r["qty"])
-        if r["harga"]:
-            p["h"] = int(r["harga"])
+
+    # Rekap per (tanggal, produk) agar tanggal tidak digabung jadi satu
+    rekap = {}
+    for _, r in d.sort_values(["tgl", "produk"], kind="stable").iterrows():
+        tgl_val = r["tgl"]
+        prod_nama = r["produk"]
+        key = (tgl_val, prod_nama)
+        item = rekap.setdefault(key, {"tgl": tgl_val, "produk": prod_nama, "h": 0, "q": {}})
+        t = _normalisasi_tujuan(r["akun"], tujuan_akun)
+        item["q"][t] = item["q"].get(t, 0) + int(r["qty"])
+        if int(r["harga"]):
+            item["h"] = int(r["harga"])
+
     wb = Workbook()
+
+    # ---------- Sheet 1: Laporan utama (dengan kolom TANGGAL & PROB 1 / PROB 2 terpisah) ----------
     ws = wb.active
-    ws.title = f"Laporan {lap}"
-    head = ["VARIAN", "HARGA"] + [x for t in TUJUAN for x in (f"{t} Qty", f"{t} Rp")] + ["TOTAL Qty", "TOTAL Rp"]
+    ws.title = f"Laporan {lap}"[:31]
+    n_t = len(TUJUAN)
+    head = (
+        ["TANGGAL", "VARIAN", "HARGA"]
+        + [x for t in TUJUAN for x in (f"{t} Qty", f"{t} Rp")]
+        + ["TOTAL Qty", "TOTAL Rp"]
+    )
     ws.append(head)
-    for i, n in enumerate(sorted(prod), start=2):
-        row = [n, prod[n]["h"]]
+
+    urut_keys = sorted(rekap.keys(), key=lambda k: (str(k[0]), str(k[1])))
+    start_row = 2
+    for idx_offset, key in enumerate(urut_keys):
+        row_num = start_row + idx_offset
+        it = rekap[key]
+        tgl_str = it["tgl"].strftime("%Y-%m-%d") if isinstance(it["tgl"], date) else str(it["tgl"])
+        row = [tgl_str, it["produk"], it["h"]]
+
+        qty_cols = []
+        rp_cols = []
         for j, t in enumerate(TUJUAN):
-            row += [prod[n]["q"].get(t, 0), f"={L(3 + 2 * j)}{i}*$B{i}"]
-        row.append("=" + "+".join(f"{L(3 + 2 * j)}{i}" for j in range(4)))
-        row.append("=" + "+".join(f"{L(4 + 2 * j)}{i}" for j in range(4)))
+            q_col_idx = 4 + 2 * j
+            r_col_idx = 5 + 2 * j
+            qty_cols.append(f"{L(q_col_idx)}{row_num}")
+            rp_cols.append(f"{L(r_col_idx)}{row_num}")
+            row += [it["q"].get(t, 0), f"={L(q_col_idx)}{row_num}*$C{row_num}"]
+
+        row.append("=" + "+".join(qty_cols))
+        row.append("=" + "+".join(rp_cols))
         ws.append(row)
-    last = len(prod) + 1
-    if prod:
-        ws.append(["TOTAL", None] + [f"=SUM({L(c)}2:{L(c)}{last})" for c in range(3, 13)])
-        ws.cell(last + 1, 1).font = Font(name="Arial", size=10, bold=True)
+
+    last_data_row = len(urut_keys) + 1
+    last_col_idx = 3 + 2 * n_t + 2
+
+    if urut_keys:
+        total_row = ["TOTAL", "", None] + [
+            f"=SUM({L(c)}{start_row}:{L(c)}{last_data_row})" for c in range(4, last_col_idx + 1)
+        ]
+        ws.append(total_row)
+        total_row_idx = last_data_row + 1
+        ws.cell(total_row_idx, 1).font = Font(name="Arial", size=10, bold=True)
+    else:
+        total_row_idx = last_data_row
+
     ws.append([])
     ws.append(["Catatan: HARGA diambil dari transaksi terbaru tiap produk. Ubah di sini bila perlu, kolom Rp ikut berubah."])
+
     for row in ws.iter_rows():
         for c in row:
             c.font = Font(name="Arial", size=10, bold=c.font.bold)
     for c in ws[1]:
         c.font = Font(name="Arial", size=10, bold=True)
-    ws.column_dimensions["A"].width = 26
-    for c in range(2, 13):
+
+    ws.column_dimensions["A"].width = 14
+    ws.column_dimensions["B"].width = 26
+    for c in range(3, last_col_idx + 1):
         ws.column_dimensions[L(c)].width = 13
-        for r in range(2, last + 2):
+        for r in range(start_row, total_row_idx + 1):
             ws.cell(r, c).number_format = "#,##0"
-    ws.freeze_panes = "B2"
+    ws.freeze_panes = "D2"
+
+    # ---------- Sheet 2: DRIVER ----------
+    ws_drv = wb.create_sheet(title="DRIVER")
+    drv_head = ["TANGGAL", "AKUN", "TUJUAN", "VARIAN", "QTY", "HARGA", "TOTAL Rp"]
+    ws_drv.append(drv_head)
+
+    for idx_d, (_, r) in enumerate(d.sort_values(["tgl", "akun", "produk"], kind="stable").iterrows(), start=2):
+        tgl_str = r["tgl"].strftime("%Y-%m-%d") if isinstance(r["tgl"], date) else str(r["tgl"])
+        tujuan_lbl = _normalisasi_tujuan(r["akun"], tujuan_akun)
+        ws_drv.append([
+            tgl_str,
+            str(r["akun"]),
+            tujuan_lbl,
+            r["produk"],
+            int(r["qty"]),
+            int(r["harga"]),
+            f"=E{idx_d}*F{idx_d}",
+        ])
+
+    last_drv = len(d) + 1
+    if len(d):
+        ws_drv.append(["TOTAL", "", "", "", f"=SUM(E2:E{last_drv})", None, f"=SUM(G2:G{last_drv})"])
+        ws_drv.cell(last_drv + 1, 1).font = Font(name="Arial", size=10, bold=True)
+
+    for row in ws_drv.iter_rows():
+        for c in row:
+            c.font = Font(name="Arial", size=10, bold=c.font.bold)
+    for c in ws_drv[1]:
+        c.font = Font(name="Arial", size=10, bold=True)
+
+    ws_drv.column_dimensions["A"].width = 14
+    ws_drv.column_dimensions["B"].width = 14
+    ws_drv.column_dimensions["C"].width = 14
+    ws_drv.column_dimensions["D"].width = 26
+    for col_let in ("E", "F", "G"):
+        ws_drv.column_dimensions[col_let].width = 14
+        for r in range(2, (last_drv + 2) if len(d) else 2):
+            ws_drv[f"{col_let}{r}"].number_format = "#,##0"
+    ws_drv.freeze_panes = "A2"
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -306,9 +402,21 @@ def dari_dict(d):
     df = pd.DataFrame(d.get("df") or [], columns=KOLOM)
     for c in ("tgl", "raw_tgl"):
         df[c] = pd.to_datetime(df[c], errors="coerce").dt.date
+
+    akun_raw = d.get("akun") or DEF_AKUN
+    akun_migrated = []
+    for a in akun_raw:
+        nm = str(a.get("nama") or "").strip()
+        tj = str(a.get("tujuan") or "").strip()
+        if nm.upper() == "PROB 1" and tj.upper() == "PROB":
+            tj = "PROB 1"
+        elif nm.upper() == "PROB 2" and tj.upper() == "PROB":
+            tj = "PROB 2"
+        akun_migrated.append({"nama": nm, "tujuan": tj or "KAMPUS"})
+
     return {
         "df": df,
-        "akun": d.get("akun") or DEF_AKUN,
+        "akun": akun_migrated,
         "varian": d.get("varian") or DEF_VARIAN,
         "hashes": set(d.get("hashes") or []),
     }
