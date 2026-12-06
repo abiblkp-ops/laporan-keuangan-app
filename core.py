@@ -8,11 +8,11 @@ from datetime import date
 
 import pandas as pd
 from openpyxl import Workbook
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter as L
 from PIL import Image, ImageOps
 
-TUJUAN = ["PROB 1", "PROB 2", "LMJ", "MANGLI", "KAMPUS"]
+TUJUAN = ["PROB", "LMJ", "MANGLI", "KAMPUS"]
 OCR = "Dari foto (OCR)"
 KOLOM = ["tgl", "akun", "produk", "qty", "harga", "laporan", "sumber",
          "raw_tgl", "raw_produk", "raw_qty", "raw_harga", "raw_laporan", "kunci"]
@@ -29,10 +29,8 @@ DEF_VARIAN = [
     ]
 ]
 DEF_AKUN = [
-    {"nama": "PROB 1", "tujuan": "PROB 1"},
-    {"nama": "PROB 2", "tujuan": "PROB 2"},
-    {"nama": "LMJ", "tujuan": "LMJ"},
-    {"nama": "MANGLI", "tujuan": "MANGLI"},
+    {"nama": "PROB 1", "tujuan": "PROB"}, {"nama": "PROB 2", "tujuan": "PROB"},
+    {"nama": "LMJ", "tujuan": "LMJ"}, {"nama": "MANGLI", "tujuan": "MANGLI"},
     {"nama": "KAMPUS", "tujuan": "KAMPUS"},
 ]
 
@@ -250,139 +248,404 @@ def kembalikan(df, idx):
     return df
 
 
-# ---------- Excel ----------
-def _normalisasi_tujuan(akun_nama, tujuan_map):
+# ---------- Excel (Sheet1 per tanggal ke kanan + DRIVER jadi 1 tanpa tanggal) ----------
+NAMA_BULAN_ID = [
+    "", "JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
+    "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER",
+]
+
+
+def _fmt_tgl_id(tgl_obj):
+    if isinstance(tgl_obj, date):
+        return f"{tgl_obj.day} {NAMA_BULAN_ID[tgl_obj.month]} {tgl_obj.year}"
+    return str(tgl_obj or "")
+
+
+def _tujuan_utama(akun_nama, tujuan_map):
     nama_up = str(akun_nama or "").strip().upper()
     t = str(tujuan_map.get(akun_nama, "")).strip().upper()
     if t in TUJUAN:
         return t
-    if nama_up in ("PROB 1", "PROB1"):
-        return "PROB 1"
-    if nama_up in ("PROB 2", "PROB2"):
-        return "PROB 2"
+    if nama_up.startswith("PROB"):
+        return "PROB"
     if nama_up in TUJUAN:
         return nama_up
-    return t or "KAMPUS"
+    return t if t in TUJUAN else "KAMPUS"
 
 
 def build_xlsx(df, lap, varian, akun):
     d = df[df["laporan"] == lap].copy()
     tujuan_akun = {a["nama"]: a["tujuan"] for a in akun}
 
-    # Rekap per (tanggal, produk) agar tanggal tidak digabung jadi satu
-    rekap = {}
-    for _, r in d.sort_values(["tgl", "produk"], kind="stable").iterrows():
-        tgl_val = r["tgl"]
-        prod_nama = r["produk"]
-        key = (tgl_val, prod_nama)
-        item = rekap.setdefault(key, {"tgl": tgl_val, "produk": prod_nama, "h": 0, "q": {}})
-        t = _normalisasi_tujuan(r["akun"], tujuan_akun)
-        item["q"][t] = item["q"].get(t, 0) + int(r["qty"])
+    urutan_default = [v["nama"] for v in varian]
+    harga_default = {v["nama"]: int(v["harga"]) for v in varian if v.get("harga")}
+
+    tanggal_unik = sorted(
+        {r["tgl"] for _, r in d.iterrows() if pd.notna(r["tgl"])},
+        key=lambda x: str(x),
+    )
+    if not tanggal_unik:
+        tanggal_unik = [date.today()]
+
+    varian_terpakai = set()
+    harga_terbaru = dict(harga_default)
+    data_per_tgl = {t: {} for t in tanggal_unik}
+    data_driver_gabung = {}
+
+    for _, r in d.sort_values(["tgl"], kind="stable").iterrows():
+        tgl_v = r["tgl"]
+        prod_nm = str(r["produk"] or "").strip().upper()
+        if not prod_nm:
+            continue
+        varian_terpakai.add(prod_nm)
+        tuj = _tujuan_utama(r["akun"], tujuan_akun)
+        qty_val = int(r["qty"])
+
+        if tgl_v in data_per_tgl:
+            slot = data_per_tgl[tgl_v].setdefault(prod_nm, {"h": 0, "q": {}})
+            slot["q"][tuj] = slot["q"].get(tuj, 0) + qty_val
+            if int(r["harga"]):
+                slot["h"] = int(r["harga"])
+
         if int(r["harga"]):
-            item["h"] = int(r["harga"])
+            harga_terbaru[prod_nm] = int(r["harga"])
+
+        drv_slot = data_driver_gabung.setdefault(prod_nm, {})
+        drv_slot[tuj] = drv_slot.get(tuj, 0) + qty_val
+
+    varian_list = [nm for nm in urutan_default if nm in varian_terpakai]
+    for nm in sorted(varian_terpakai):
+        if nm not in varian_list:
+            varian_list.append(nm)
+    if not varian_list:
+        varian_list = [v["nama"] for v in varian if v.get("laporan") == lap] or urutan_default[:10]
+
+    fill_hdr_navy = PatternFill("solid", fgColor="D9E1F2")
+    fill_hdr_sub = PatternFill("solid", fgColor="EDEDED")
+    fill_date_bar = PatternFill("solid", fgColor="E9EDF4")
+    fill_peach = PatternFill("solid", fgColor="F8CBAD")
+    fill_total_row = PatternFill("solid", fgColor="FCE4D6")
+    fill_prob = PatternFill("solid", fgColor="BFBFBF")
+    fill_lmj = PatternFill("solid", fgColor="B4C6E7")
+    fill_mangli = PatternFill("solid", fgColor="C6E0B4")
+    fill_kampus = PatternFill("solid", fgColor="FFE699")
+    fill_tujuan = {
+        "PROB": fill_prob,
+        "LMJ": fill_lmj,
+        "MANGLI": fill_mangli,
+        "KAMPUS": fill_kampus,
+    }
+
+    thin = Side(style="thin", color="000000")
+    med = Side(style="medium", color="000000")
+    double_b = Side(style="double", color="000000")
+
+    border_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
+    border_total_s1 = Border(left=thin, right=thin, top=thin, bottom=double_b)
+    border_total_drv = Border(left=med, right=med, top=med, bottom=med)
+
+    font_reg = Font(name="Calibri", size=11, bold=False)
+    font_bold = Font(name="Calibri", size=11, bold=True)
+    font_hdr = Font(name="Calibri", size=10, bold=True)
+    font_drv_tot = Font(name="Calibri", size=14, bold=True)
+
+    align_center = Alignment(horizontal="center", vertical="center")
+    align_left = Alignment(horizontal="left", vertical="center")
+    align_right = Alignment(horizontal="right", vertical="center")
+
+    num_fmt_int = "#,##0"
+    num_fmt_dash = '#,##0;(#,##0);"-"'
 
     wb = Workbook()
 
-    # ---------- Sheet 1: Laporan utama (dengan kolom TANGGAL & PROB 1 / PROB 2 terpisah) ----------
-    ws = wb.active
-    ws.title = f"Laporan {lap}"[:31]
-    n_t = len(TUJUAN)
-    head = (
-        ["TANGGAL", "VARIAN", "HARGA"]
-        + [x for t in TUJUAN for x in (f"{t} Qty", f"{t} Rp")]
-        + ["TOTAL Qty", "TOTAL Rp"]
-    )
-    ws.append(head)
+    # =========================================================================
+    # SHEET 1: Sheet1 (Blok per tanggal berurutan ke kanan setelah TOTAL Rp)
+    # =========================================================================
+    ws1 = wb.active
+    ws1.title = "Sheet1"
 
-    urut_keys = sorted(rekap.keys(), key=lambda k: (str(k[0]), str(k[1])))
-    start_row = 2
-    for idx_offset, key in enumerate(urut_keys):
-        row_num = start_row + idx_offset
-        it = rekap[key]
-        tgl_str = it["tgl"].strftime("%Y-%m-%d") if isinstance(it["tgl"], date) else str(it["tgl"])
-        row = [tgl_str, it["produk"], it["h"]]
+    font_hdr_white = Font(name="Calibri", size=10, bold=True, color="000000")
 
-        qty_cols = []
-        rp_cols = []
-        for j, t in enumerate(TUJUAN):
-            q_col_idx = 4 + 2 * j
-            r_col_idx = 5 + 2 * j
-            qty_cols.append(f"{L(q_col_idx)}{row_num}")
-            rp_cols.append(f"{L(r_col_idx)}{row_num}")
-            row += [it["q"].get(t, 0), f"={L(q_col_idx)}{row_num}*$C{row_num}"]
+    ws1.merge_cells("A4:A5")
+    ws1["A4"] = "VARIAN"
+    ws1["A4"].font = font_hdr_white
+    ws1["A4"].alignment = align_center
+    ws1["A4"].fill = fill_hdr_navy
 
-        row.append("=" + "+".join(qty_cols))
-        row.append("=" + "+".join(rp_cols))
-        ws.append(row)
+    ws1.merge_cells("B4:B5")
+    ws1["B4"] = "HARGA"
+    ws1["B4"].font = font_hdr_white
+    ws1["B4"].alignment = align_center
+    ws1["B4"].fill = fill_hdr_navy
 
-    last_data_row = len(urut_keys) + 1
-    last_col_idx = 3 + 2 * n_t + 2
+    ws1.cell(6, 1).fill = fill_peach
+    ws1.cell(6, 2).fill = fill_peach
 
-    if urut_keys:
-        total_row = ["TOTAL", "", None] + [
-            f"=SUM({L(c)}{start_row}:{L(c)}{last_data_row})" for c in range(4, last_col_idx + 1)
-        ]
-        ws.append(total_row)
-        total_row_idx = last_data_row + 1
-        ws.cell(total_row_idx, 1).font = Font(name="Arial", size=10, bold=True)
-    else:
-        total_row_idx = last_data_row
+    for r_i in (4, 5, 6):
+        for c_i in (1, 2):
+            ws1.cell(r_i, c_i).border = border_thin
+            if r_i in (4, 5):
+                ws1.cell(r_i, c_i).fill = fill_hdr_navy
 
-    ws.append([])
-    ws.append(["Catatan: HARGA diambil dari transaksi terbaru tiap produk. Ubah di sini bila perlu, kolom Rp ikut berubah."])
+    row_start_data = 7
+    for idx_v, v_nama in enumerate(varian_list):
+        r_now = row_start_data + idx_v
+        c_var = ws1.cell(r_now, 1, v_nama)
+        c_var.font = font_reg
+        c_var.alignment = align_left
+        c_var.border = border_thin
 
-    for row in ws.iter_rows():
-        for c in row:
-            c.font = Font(name="Arial", size=10, bold=c.font.bold)
-    for c in ws[1]:
-        c.font = Font(name="Arial", size=10, bold=True)
+        c_hg = ws1.cell(r_now, 2, harga_terbaru.get(v_nama, 0))
+        c_hg.font = font_reg
+        c_hg.alignment = align_right
+        c_hg.number_format = num_fmt_int
+        c_hg.border = border_thin
 
-    ws.column_dimensions["A"].width = 14
-    ws.column_dimensions["B"].width = 26
-    for c in range(3, last_col_idx + 1):
-        ws.column_dimensions[L(c)].width = 13
-        for r in range(start_row, total_row_idx + 1):
-            ws.cell(r, c).number_format = "#,##0"
-    ws.freeze_panes = "D2"
+    row_total_s1 = row_start_data + len(varian_list)
+    ws1.cell(row_total_s1, 1).border = border_total_s1
+    ws1.cell(row_total_s1, 2).border = border_total_s1
 
-    # ---------- Sheet 2: DRIVER ----------
-    ws_drv = wb.create_sheet(title="DRIVER")
-    drv_head = ["TANGGAL", "AKUN", "TUJUAN", "VARIAN", "QTY", "HARGA", "TOTAL Rp"]
-    ws_drv.append(drv_head)
+    col_cursor = 3
+    for tgl_obj in tanggal_unik:
+        c_blk_start = col_cursor
+        c_blk_end = col_cursor + 9
+        tgl_label = _fmt_tgl_id(tgl_obj)
 
-    for idx_d, (_, r) in enumerate(d.sort_values(["tgl", "akun", "produk"], kind="stable").iterrows(), start=2):
-        tgl_str = r["tgl"].strftime("%Y-%m-%d") if isinstance(r["tgl"], date) else str(r["tgl"])
-        tujuan_lbl = _normalisasi_tujuan(r["akun"], tujuan_akun)
-        ws_drv.append([
-            tgl_str,
-            str(r["akun"]),
-            tujuan_lbl,
-            r["produk"],
-            int(r["qty"]),
-            int(r["harga"]),
-            f"=E{idx_d}*F{idx_d}",
-        ])
+        ws1.merge_cells(start_row=3, start_column=c_blk_start, end_row=3, end_column=c_blk_end)
+        c_tgl = ws1.cell(3, c_blk_start, tgl_label)
+        c_tgl.font = Font(name="Calibri", size=11, bold=True, color="000000")
+        c_tgl.alignment = align_center
+        for cc in range(c_blk_start, c_blk_end + 1):
+            ws1.cell(3, cc).border = border_thin
+            ws1.cell(3, cc).fill = fill_date_bar
 
-    last_drv = len(d) + 1
-    if len(d):
-        ws_drv.append(["TOTAL", "", "", "", f"=SUM(E2:E{last_drv})", None, f"=SUM(G2:G{last_drv})"])
-        ws_drv.cell(last_drv + 1, 1).font = Font(name="Arial", size=10, bold=True)
+        ws1.merge_cells(start_row=4, start_column=c_blk_start, end_row=5, end_column=c_blk_start)
+        ws1.cell(4, c_blk_start, "TOTAL").font = font_hdr_white
+        ws1.cell(4, c_blk_start).alignment = align_center
 
-    for row in ws_drv.iter_rows():
-        for c in row:
-            c.font = Font(name="Arial", size=10, bold=c.font.bold)
-    for c in ws_drv[1]:
-        c.font = Font(name="Arial", size=10, bold=True)
+        ws1.merge_cells(start_row=4, start_column=c_blk_start + 1, end_row=5, end_column=c_blk_start + 1)
+        ws1.cell(4, c_blk_start + 1, "TOTAL Rp").font = font_hdr_white
+        ws1.cell(4, c_blk_start + 1).alignment = align_center
 
-    ws_drv.column_dimensions["A"].width = 14
-    ws_drv.column_dimensions["B"].width = 14
-    ws_drv.column_dimensions["C"].width = 14
-    ws_drv.column_dimensions["D"].width = 26
-    for col_let in ("E", "F", "G"):
-        ws_drv.column_dimensions[col_let].width = 14
-        for r in range(2, (last_drv + 2) if len(d) else 2):
-            ws_drv[f"{col_let}{r}"].number_format = "#,##0"
-    ws_drv.freeze_panes = "A2"
+        for j, tuj in enumerate(TUJUAN):
+            c_q = c_blk_start + 2 + 2 * j
+            c_r = c_q + 1
+            ws1.merge_cells(start_row=4, start_column=c_q, end_row=4, end_column=c_r)
+            ws1.cell(4, c_q, tuj).font = font_hdr
+            ws1.cell(4, c_q).alignment = align_center
+
+            ws1.cell(5, c_q, "TOTAL").font = font_hdr
+            ws1.cell(5, c_q).alignment = align_center
+            ws1.cell(5, c_r, "Rp").font = font_hdr
+            ws1.cell(5, c_r).alignment = align_center
+
+        for cc in range(c_blk_start, c_blk_end + 1):
+            ws1.cell(4, cc).border = border_thin
+            ws1.cell(5, cc).border = border_thin
+            if cc in (c_blk_start, c_blk_start + 1):
+                ws1.cell(4, cc).fill = fill_hdr_navy
+                ws1.cell(5, cc).fill = fill_hdr_navy
+            else:
+                tuj_idx = (cc - (c_blk_start + 2)) // 2
+                tuj_key = TUJUAN[tuj_idx]
+                ws1.cell(4, cc).fill = fill_tujuan[tuj_key]
+                ws1.cell(5, cc).fill = fill_tujuan[tuj_key]
+            c6 = ws1.cell(6, cc)
+            c6.fill = fill_peach
+            c6.border = border_thin
+
+        col_tot_qty = L(c_blk_start)
+        col_tot_rp = L(c_blk_start + 1)
+
+        for idx_v, v_nama in enumerate(varian_list):
+            r_now = row_start_data + idx_v
+            slot = data_per_tgl[tgl_obj].get(v_nama, {"h": 0, "q": {}})
+
+            qty_refs = []
+            rp_refs = []
+            for j, tuj in enumerate(TUJUAN):
+                c_q = c_blk_start + 2 + 2 * j
+                c_r = c_q + 1
+                col_q_let = L(c_q)
+                col_r_let = L(c_r)
+                qty_refs.append(f"{col_q_let}{r_now}")
+                rp_refs.append(f"{col_r_let}{r_now}")
+
+                val_q = slot["q"].get(tuj, 0)
+                cell_q = ws1.cell(r_now, c_q, val_q)
+                cell_q.font = font_reg
+                cell_q.alignment = align_right
+                cell_q.number_format = num_fmt_int
+                cell_q.fill = fill_tujuan[tuj]
+                cell_q.border = border_thin
+
+                cell_r = ws1.cell(r_now, c_r, f"={col_q_let}{r_now}*$B{r_now}")
+                cell_r.font = font_reg
+                cell_r.alignment = align_right
+                cell_r.number_format = num_fmt_dash
+                cell_r.fill = fill_tujuan[tuj]
+                cell_r.border = border_thin
+
+            c_tq = ws1.cell(r_now, c_blk_start, "=" + "+".join(qty_refs))
+            c_tq.font = font_reg
+            c_tq.alignment = align_right
+            c_tq.number_format = num_fmt_dash
+            c_tq.border = border_thin
+
+            c_tr = ws1.cell(r_now, c_blk_start + 1, "=" + "+".join(rp_refs))
+            c_tr.font = font_reg
+            c_tr.alignment = align_right
+            c_tr.number_format = num_fmt_dash
+            c_tr.border = border_thin
+
+        row_end_data = row_total_s1 - 1
+        c_sum_tq = ws1.cell(row_total_s1, c_blk_start, f"=SUM({col_tot_qty}{row_start_data}:{col_tot_qty}{row_end_data})")
+        c_sum_tq.font = font_bold
+        c_sum_tq.alignment = align_right
+        c_sum_tq.number_format = num_fmt_int
+        c_sum_tq.border = border_total_s1
+
+        c_sum_tr = ws1.cell(row_total_s1, c_blk_start + 1, f"=SUM({col_tot_rp}{row_start_data}:{col_tot_rp}{row_end_data})")
+        c_sum_tr.font = font_bold
+        c_sum_tr.alignment = align_right
+        c_sum_tr.number_format = num_fmt_dash
+        c_sum_tr.border = border_total_s1
+
+        for j, tuj in enumerate(TUJUAN):
+            c_q = c_blk_start + 2 + 2 * j
+            c_r = c_q + 1
+            col_q_let = L(c_q)
+            col_r_let = L(c_r)
+
+            cq_tot = ws1.cell(row_total_s1, c_q, f"=SUM({col_q_let}{row_start_data}:{col_q_let}{row_end_data})")
+            cq_tot.font = font_bold
+            cq_tot.alignment = align_right
+            cq_tot.number_format = num_fmt_int
+            cq_tot.fill = fill_tujuan[tuj]
+            cq_tot.border = border_total_s1
+
+            cr_tot = ws1.cell(row_total_s1, c_r, f"=SUM({col_r_let}{row_start_data}:{col_r_let}{row_end_data})")
+            cr_tot.font = font_bold
+            cr_tot.alignment = align_right
+            cr_tot.number_format = num_fmt_dash
+            cr_tot.fill = fill_tujuan[tuj]
+            cr_tot.border = border_total_s1
+
+        r_ringkas = row_total_s1 + 3
+        if c_blk_start == 3:
+            for off, lbl in enumerate(["HARGA JUAL", "HARGA BELI", "BRUTO", "ONGKIR", "LABA"]):
+                c_lbl = ws1.cell(r_ringkas + off, 1, lbl)
+                c_lbl.font = font_reg
+                c_lbl.alignment = align_left
+
+        c_hj = ws1.cell(r_ringkas, c_blk_start + 1, f"={col_tot_rp}{row_total_s1}")
+        c_hb = ws1.cell(r_ringkas + 1, c_blk_start + 1, 0)
+        c_br = ws1.cell(r_ringkas + 2, c_blk_start + 1, f"={col_tot_rp}{r_ringkas}-{col_tot_rp}{r_ringkas + 1}")
+        c_ok = ws1.cell(r_ringkas + 3, c_blk_start + 1, 0)
+        c_lb = ws1.cell(r_ringkas + 4, c_blk_start + 1, f"={col_tot_rp}{r_ringkas + 2}-{col_tot_rp}{r_ringkas + 3}")
+        for cell_r_item in (c_hj, c_hb, c_br, c_ok, c_lb):
+            cell_r_item.font = font_reg
+            cell_r_item.alignment = align_right
+            cell_r_item.number_format = num_fmt_dash
+
+        col_cursor += 10
+
+    ws1.column_dimensions["A"].width = 24
+    ws1.column_dimensions["B"].width = 11
+    for c_i in range(3, col_cursor):
+        ws1.column_dimensions[L(c_i)].width = 12
+    ws1.freeze_panes = "C7"
+
+    # =========================================================================
+    # SHEET 2: DRIVER (1 tabel gabungan tanpa tanggal)
+    # =========================================================================
+    ws2 = wb.create_sheet(title="DRIVER")
+
+    ws2.merge_cells("A1:A2")
+    ws2["A1"] = "VARIAN"
+    ws2["A1"].font = font_hdr_white
+    ws2["A1"].alignment = align_center
+    ws2["A1"].fill = fill_hdr_navy
+    ws2["A1"].border = border_thin
+    ws2["A2"].fill = fill_hdr_navy
+    ws2["A2"].border = border_thin
+
+    ws2.merge_cells("B1:B2")
+    ws2["B1"] = "TOTAL"
+    ws2["B1"].font = font_hdr_white
+    ws2["B1"].alignment = align_center
+    ws2["B1"].fill = fill_hdr_navy
+    ws2["B1"].border = border_thin
+    ws2["B2"].fill = fill_hdr_navy
+    ws2["B2"].border = border_thin
+
+    for j, tuj in enumerate(TUJUAN):
+        cc = 3 + j
+        ws2.cell(1, cc, tuj).font = font_hdr
+        ws2.cell(1, cc).alignment = align_center
+        ws2.cell(1, cc).fill = fill_tujuan[tuj]
+        ws2.cell(1, cc).border = border_thin
+
+        ws2.cell(2, cc, "TOTAL").font = font_hdr
+        ws2.cell(2, cc).alignment = align_center
+        ws2.cell(2, cc).fill = fill_tujuan[tuj]
+        ws2.cell(2, cc).border = border_thin
+
+    for cc in range(1, 3 + len(TUJUAN)):
+        c3 = ws2.cell(3, cc)
+        c3.fill = fill_peach
+        c3.border = border_thin
+
+    drv_start = 4
+    for idx_v, v_nama in enumerate(varian_list):
+        r_now = drv_start + idx_v
+        q_map = data_driver_gabung.get(v_nama, {})
+
+        c_v = ws2.cell(r_now, 1, v_nama)
+        c_v.font = font_reg
+        c_v.alignment = align_left
+        c_v.border = border_thin
+
+        c_tot = ws2.cell(r_now, 2, f"=SUM(C{r_now}:F{r_now})")
+        c_tot.font = font_bold
+        c_tot.alignment = align_right
+        c_tot.number_format = num_fmt_int
+        c_tot.border = border_thin
+
+        for j, tuj in enumerate(TUJUAN):
+            cc = 3 + j
+            val_q = q_map.get(tuj, 0)
+            cq = ws2.cell(r_now, cc, val_q)
+            cq.font = font_bold
+            cq.alignment = align_right
+            cq.number_format = num_fmt_int
+            cq.fill = fill_tujuan[tuj]
+            cq.border = border_thin
+
+    drv_total_row = drv_start + len(varian_list)
+    drv_end = drv_total_row - 1
+
+    ws2.cell(drv_total_row, 1).border = border_total_drv
+    c_sum_all = ws2.cell(drv_total_row, 2, f"=SUM(B{drv_start}:B{drv_end})")
+    c_sum_all.font = font_drv_tot
+    c_sum_all.alignment = align_right
+    c_sum_all.number_format = num_fmt_int
+    c_sum_all.border = border_total_drv
+
+    for j, tuj in enumerate(TUJUAN):
+        cc = 3 + j
+        col_let = L(cc)
+        c_sub = ws2.cell(drv_total_row, cc, f"=SUM({col_let}{drv_start}:{col_let}{drv_end})")
+        c_sub.font = font_drv_tot
+        c_sub.alignment = align_right
+        c_sub.number_format = num_fmt_int
+        c_sub.fill = fill_tujuan[tuj]
+        c_sub.border = border_total_drv
+
+    ws2.column_dimensions["A"].width = 24
+    for c_i in range(2, 3 + len(TUJUAN)):
+        ws2.column_dimensions[L(c_i)].width = 12
+    ws2.freeze_panes = "C4"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -402,21 +665,9 @@ def dari_dict(d):
     df = pd.DataFrame(d.get("df") or [], columns=KOLOM)
     for c in ("tgl", "raw_tgl"):
         df[c] = pd.to_datetime(df[c], errors="coerce").dt.date
-
-    akun_raw = d.get("akun") or DEF_AKUN
-    akun_migrated = []
-    for a in akun_raw:
-        nm = str(a.get("nama") or "").strip()
-        tj = str(a.get("tujuan") or "").strip()
-        if nm.upper() == "PROB 1" and tj.upper() == "PROB":
-            tj = "PROB 1"
-        elif nm.upper() == "PROB 2" and tj.upper() == "PROB":
-            tj = "PROB 2"
-        akun_migrated.append({"nama": nm, "tujuan": tj or "KAMPUS"})
-
     return {
         "df": df,
-        "akun": akun_migrated,
+        "akun": d.get("akun") or DEF_AKUN,
         "varian": d.get("varian") or DEF_VARIAN,
         "hashes": set(d.get("hashes") or []),
     }
