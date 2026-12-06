@@ -202,6 +202,18 @@ with t3:
         S.akun = akun_baru
         simpan()
 
+    st.subheader("Reset data")
+    st.caption("Kosongkan semua baris transaksi jika ingin mulai dari awal atau mengunggah ulang foto nota.")
+    reset_hashes_juga = st.checkbox("Izinkan unggah ulang foto yang sama (reset riwayat hash foto)", value=False)
+    if st.button("Reset semua transaksi", type="secondary"):
+        S.df = core.kosong()
+        if reset_hashes_juga:
+            S.hashes = set()
+        S.ver += 1
+        simpan()
+        st.success("Semua data transaksi sudah direset.")
+        st.rerun()
+
     st.subheader("Cadangan data")
     st.caption("Server gratis bisa menghapus data saat aplikasi di-restart atau lama tidak dipakai. Unduh cadangan secara berkala.")
     cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes), ensure_ascii=False)
