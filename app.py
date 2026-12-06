@@ -194,7 +194,9 @@ with t3:
     a = st.data_editor(pd.DataFrame(S.akun, columns=["nama", "tujuan"]), key="at", num_rows="dynamic",
                        width="stretch", hide_index=True,
                        column_config={"tujuan": st.column_config.SelectboxColumn("tujuan", options=core.TUJUAN)})
-    akun_baru = [{"nama": str(r.nama).strip(), "tujuan": r.tujuan if r.tujuan in core.TUJUAN else "KAMPUS"}
+    akun_baru = [{"nama": " ".join(str(r.nama).strip().split()).upper(),
+                  "tujuan": ("PROB" if " ".join(str(r.nama).strip().split()).upper().startswith("PROB")
+                             else (r.tujuan if r.tujuan in core.TUJUAN else "KAMPUS"))}
                  for r in a.itertuples() if str(r.nama or "").strip()]
     if akun_baru and akun_baru != S.akun:
         S.akun = akun_baru
