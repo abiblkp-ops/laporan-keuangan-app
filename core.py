@@ -297,7 +297,7 @@ def build_xlsx(df, lap, varian, akun):
     d = df[df["laporan"] == lap].copy()
     tujuan_akun = {a["nama"]: a["tujuan"] for a in akun}
 
-    urutan_default = [v["nama"] for v in varian]
+    urutan_default = list(dict.fromkeys(v["nama"] for v in varian))
     harga_default = {v["nama"]: int(v["harga"]) for v in varian if v.get("harga")}
 
     tanggal_unik = sorted(
@@ -338,7 +338,7 @@ def build_xlsx(df, lap, varian, akun):
         if nm not in varian_list:
             varian_list.append(nm)
     if not varian_list:
-        varian_list = [v["nama"] for v in varian if v.get("laporan") == lap] or urutan_default[:10]
+        varian_list = list(dict.fromkeys(v["nama"] for v in varian if v.get("laporan") == lap)) or urutan_default[:10]
 
     fill_hdr_navy = PatternFill("solid", fgColor="D9E1F2")
     fill_hdr_sub = PatternFill("solid", fgColor="EDEDED")
@@ -549,163 +549,4 @@ def build_xlsx(df, lap, varian, akun):
             cr_tot.alignment = align_right
             cr_tot.number_format = num_fmt_dash
             cr_tot.fill = fill_tujuan[tuj]
-            cr_tot.border = border_total_s1
-
-        r_ringkas = row_total_s1 + 3
-        if c_blk_start == 3:
-            for off, lbl in enumerate(["HARGA JUAL", "HARGA BELI", "BRUTO", "ONGKIR", "LABA"]):
-                c_lbl = ws1.cell(r_ringkas + off, 1, lbl)
-                c_lbl.font = font_reg
-                c_lbl.alignment = align_left
-
-        c_hj = ws1.cell(r_ringkas, c_blk_start + 1, f"={col_tot_rp}{row_total_s1}")
-        c_hb = ws1.cell(r_ringkas + 1, c_blk_start + 1, 0)
-        c_br = ws1.cell(r_ringkas + 2, c_blk_start + 1, f"={col_tot_rp}{r_ringkas}-{col_tot_rp}{r_ringkas + 1}")
-        c_ok = ws1.cell(r_ringkas + 3, c_blk_start + 1, 0)
-        c_lb = ws1.cell(r_ringkas + 4, c_blk_start + 1, f"={col_tot_rp}{r_ringkas + 2}-{col_tot_rp}{r_ringkas + 3}")
-        for cell_r_item in (c_hj, c_hb, c_br, c_ok, c_lb):
-            cell_r_item.font = font_reg
-            cell_r_item.alignment = align_right
-            cell_r_item.number_format = num_fmt_dash
-
-        col_cursor += 10
-
-    ws1.column_dimensions["A"].width = 24
-    ws1.column_dimensions["B"].width = 11
-    for c_i in range(3, col_cursor):
-        ws1.column_dimensions[L(c_i)].width = 12
-    ws1.freeze_panes = "C7"
-
-    # =========================================================================
-    # SHEET 2: DRIVER (1 tabel gabungan tanpa tanggal)
-    # =========================================================================
-    ws2 = wb.create_sheet(title="DRIVER")
-
-    ws2.merge_cells("A1:A2")
-    ws2["A1"] = "VARIAN"
-    ws2["A1"].font = font_hdr_white
-    ws2["A1"].alignment = align_center
-    ws2["A1"].fill = fill_hdr_navy
-    ws2["A1"].border = border_thin
-    ws2["A2"].fill = fill_hdr_navy
-    ws2["A2"].border = border_thin
-
-    ws2.merge_cells("B1:B2")
-    ws2["B1"] = "TOTAL"
-    ws2["B1"].font = font_hdr_white
-    ws2["B1"].alignment = align_center
-    ws2["B1"].fill = fill_hdr_navy
-    ws2["B1"].border = border_thin
-    ws2["B2"].fill = fill_hdr_navy
-    ws2["B2"].border = border_thin
-
-    for j, tuj in enumerate(TUJUAN):
-        cc = 3 + j
-        ws2.cell(1, cc, tuj).font = font_hdr
-        ws2.cell(1, cc).alignment = align_center
-        ws2.cell(1, cc).fill = fill_tujuan[tuj]
-        ws2.cell(1, cc).border = border_thin
-
-        ws2.cell(2, cc, "TOTAL").font = font_hdr
-        ws2.cell(2, cc).alignment = align_center
-        ws2.cell(2, cc).fill = fill_tujuan[tuj]
-        ws2.cell(2, cc).border = border_thin
-
-    for cc in range(1, 3 + len(TUJUAN)):
-        c3 = ws2.cell(3, cc)
-        c3.fill = fill_peach
-        c3.border = border_thin
-
-    drv_start = 4
-    for idx_v, v_nama in enumerate(varian_list):
-        r_now = drv_start + idx_v
-        q_map = data_driver_gabung.get(v_nama, {})
-
-        c_v = ws2.cell(r_now, 1, v_nama)
-        c_v.font = font_reg
-        c_v.alignment = align_left
-        c_v.border = border_thin
-
-        c_tot = ws2.cell(r_now, 2, f"=SUM(C{r_now}:F{r_now})")
-        c_tot.font = font_bold
-        c_tot.alignment = align_right
-        c_tot.number_format = num_fmt_int
-        c_tot.border = border_thin
-
-        for j, tuj in enumerate(TUJUAN):
-            cc = 3 + j
-            val_q = q_map.get(tuj, 0)
-            cq = ws2.cell(r_now, cc, val_q)
-            cq.font = font_bold
-            cq.alignment = align_right
-            cq.number_format = num_fmt_int
-            cq.fill = fill_tujuan[tuj]
-            cq.border = border_thin
-
-    drv_total_row = drv_start + len(varian_list)
-    drv_end = drv_total_row - 1
-
-    ws2.cell(drv_total_row, 1).border = border_total_drv
-    c_sum_all = ws2.cell(drv_total_row, 2, f"=SUM(B{drv_start}:B{drv_end})")
-    c_sum_all.font = font_drv_tot
-    c_sum_all.alignment = align_right
-    c_sum_all.number_format = num_fmt_int
-    c_sum_all.border = border_total_drv
-
-    for j, tuj in enumerate(TUJUAN):
-        cc = 3 + j
-        col_let = L(cc)
-        c_sub = ws2.cell(drv_total_row, cc, f"=SUM({col_let}{drv_start}:{col_let}{drv_end})")
-        c_sub.font = font_drv_tot
-        c_sub.alignment = align_right
-        c_sub.number_format = num_fmt_int
-        c_sub.fill = fill_tujuan[tuj]
-        c_sub.border = border_total_drv
-
-    ws2.column_dimensions["A"].width = 24
-    for c_i in range(2, 3 + len(TUJUAN)):
-        ws2.column_dimensions[L(c_i)].width = 12
-    ws2.freeze_panes = "C4"
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
-
-
-# ---------- penyimpanan ----------
-def ke_dict(df, akun, varian, hashes):
-    recs = []
-    for r in df.to_dict("records"):
-        recs.append({k: (v.isoformat() if isinstance(v, date) else (None if (isinstance(v, float) and v != v) else v))
-                     for k, v in r.items() if k in KOLOM})
-    return {"df": recs, "akun": akun, "varian": varian, "hashes": sorted(hashes)}
-
-
-def dari_dict(d):
-    df = pd.DataFrame(d.get("df") or [], columns=KOLOM)
-    for c in ("tgl", "raw_tgl"):
-        df[c] = pd.to_datetime(df[c], errors="coerce").dt.date
-    return {
-        "df": df,
-        "akun": d.get("akun") or DEF_AKUN,
-        "varian": d.get("varian") or DEF_VARIAN,
-        "hashes": set(d.get("hashes") or []),
-    }
-
-
-def muat(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return dari_dict(json.load(f))
-    except Exception:
-        return dari_dict({})
-
-
-def simpan(path, df, akun, varian, hashes):
-    try:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(ke_dict(df, akun, varian, hashes), f, ensure_ascii=False)
-        os.replace(tmp, path)
-    except OSError:
-        pass  # penyimpanan lokal bisa tidak tersedia; cadangan manual tetap ada
+            cr_tot.bo
