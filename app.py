@@ -129,6 +129,11 @@ st.markdown("""<style>
     font-weight: 700;
     color: var(--pahlawan-cokelat);
 }
+.kartu-mini-sub {
+    font-size: 0.8rem;
+    color: #6E5239;
+    margin-top: 4px;
+}
 
 /* Tab aktif & underline */
 button[data-baseweb="tab"] {
@@ -208,6 +213,7 @@ if "init" not in st.session_state:
         akun=s["akun"],
         varian=s["varian"],
         hashes=s["hashes"],
+        biaya_umkm=s.get("biaya_umkm", 0),
         ver=0,
         init=True,
     )
@@ -221,6 +227,7 @@ def simpan():
         st.session_state.varian,
         st.session_state.hashes,
         df_stok=st.session_state.df_stok,
+        biaya_umkm=st.session_state.get("biaya_umkm", 0),
     )
 
 
@@ -228,6 +235,7 @@ S = st.session_state
 S.setdefault("chat", [])
 S.setdefault("usulan", [])
 S.setdefault("df_stok", core.kosong_stok())
+S.setdefault("biaya_umkm", 0)
 akun_nama = [a["nama"] for a in S.akun] or ["-"]
 
 # ---------- sidebar (pengaturan ai + asisten ai) ----------
@@ -335,15 +343,13 @@ else:
     df_aktif = df_lengkap
     ket_periode = f"Semua bulan tercatat ({len(df_aktif)} baris)"
 
-if len(df_aktif):
-    subtotal_series = df_aktif["qty"] * df_aktif["harga"]
-    pendapatan_kue = int(subtotal_series[df_aktif["laporan"] == "Kue"].sum())
-    pendapatan_umkm = int(subtotal_series[df_aktif["laporan"] == "UMKM"].sum())
-    pendapatan_total = int(subtotal_series.sum())
-else:
-    pendapatan_kue = 0
-    pendapatan_umkm = 0
-    pendapatan_total = 0
+df_kue_aktif = df_aktif[df_aktif["laporan"] == "Kue"].reset_index(drop=True) if len(df_aktif) else core.kosong()
+df_umkm_aktif = df_aktif[df_aktif["laporan"] == "UMKM"].reset_index(drop=True) if len(df_aktif) else core.kosong()
+
+pendapatan_kue = int((df_kue_aktif["qty"] * df_kue_aktif["harga"]).sum()) if len(df_kue_aktif) else 0
+ringkas_umkm_top = core.ringkasan_umkm(df_umkm_aktif, biaya_tambahan=S.biaya_umkm)
+pendapatan_umkm = ringkas_umkm_top["omzet"]
+pendapatan_total = pendapatan_kue + pendapatan_umkm
 
 st.markdown(f"""
 <div class="kartu-total">
@@ -359,6 +365,7 @@ with rk1:
     <div class="kartu-mini">
         <div class="kartu-mini-label">Pendapatan Kue</div>
         <div class="kartu-mini-nilai">{fmt_rp(pendapatan_kue)}</div>
+        <div class="kartu-mini-sub">Qty terjual: {int(df_kue_aktif['qty'].sum()) if len(df_kue_aktif) else 0} item</div>
     </div>
     """, unsafe_allow_html=True)
 with rk2:
@@ -366,17 +373,41 @@ with rk2:
     <div class="kartu-mini">
         <div class="kartu-mini-label">Pendapatan UMKM</div>
         <div class="kartu-mini-nilai">{fmt_rp(pendapatan_umkm)}</div>
+        <div class="kartu-mini-sub">Laba Kotor: <b>{fmt_rp(ringkas_umkm_top['laba_kotor'])}</b> · Laba Bersih: <b>{fmt_rp(ringkas_umkm_top['laba_bersih'])}</b></div>
     </div>
     """, unsafe_allow_html=True)
 
 st.write("")
 if "pesan" in S:
     st.success(S.pop("pesan"))
-t1, t2, t3 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan"])
+
+t1, t_kue, t_umkm, t3 = st.tabs([
+    "Input foto",
+    "Transaksi & Ekspor Kue",
+    "Transaksi & Ekspor UMKM",
+    "Pengaturan & Cadangan",
+])
+
+
+def _sinkronkan_perubahan_tab(hasil_sub, sub_lama, kode_lap):
+    kolom_cmp = core.KOLOM
+    if not hasil_sub[kolom_cmp].reset_index(drop=True).equals(sub_lama[kolom_cmp].reset_index(drop=True)):
+        if bulan_pilih != "Semua Bulan" and len(df_lengkap):
+            mask_lain_bulan = pd.to_datetime(df_lengkap["tgl"], errors="coerce").dt.strftime("%Y-%m") != bulan_pilih
+            df_bulan_ini = df_lengkap[~mask_lain_bulan]
+            df_bulan_lain_lap = df_bulan_ini[df_bulan_ini["laporan"] != kode_lap]
+            S.df = pd.concat([df_lengkap[mask_lain_bulan], df_bulan_lain_lap, hasil_sub], ignore_index=True)
+        else:
+            df_lain_lap = df_lengkap[df_lengkap["laporan"] != kode_lap]
+            S.df = pd.concat([df_lain_lap, hasil_sub], ignore_index=True)
+        S.ver += 1
+        simpan()
+        st.rerun()
+
 
 # ---------- tab 1: input foto ----------
 with t1:
-    st.write("Foto nota dibaca dengan Gemini. Hasilnya masuk ke tab Transaksi dan harus diperiksa sebelum diekspor.")
+    st.write("Foto nota dibaca dengan Gemini. Hasilnya masuk ke tab Kue atau UMKM sesuai jenis/produk dan harus diperiksa sebelum diekspor.")
     c1, c2, c3 = st.columns(3)
     akun = c1.selectbox("Sumber foto (outlet/akun)", akun_nama)
     jenis_p = c2.selectbox("Jenis foto", ["Otomatis (dari nama item)", "Laporan Kue", "Laporan UMKM"])
@@ -414,19 +445,23 @@ with t1:
                 S.df = pd.concat([S.df, pd.DataFrame(baru)], ignore_index=True)
                 S.ver += 1
                 simpan()
-            st.success(f"{len(baru)} baris masuk ke tab Transaksi, {dup} foto sudah pernah dibaca, {gagal} foto gagal.")
+            st.success(f"{len(baru)} baris masuk ke transaksi, {dup} foto sudah pernah dibaca, {gagal} foto gagal.")
             if galat:
                 st.error(f"Kesalahan terakhir: {galat}")
 
-# ---------- tab 2: transaksi ----------
-with t2:
-    df = df_aktif
+# ---------- tab 2a: transaksi & ekspor kue + stok masuk ----------
+with t_kue:
+    df_k = df_kue_aktif
     if bulan_pilih != "Semua Bulan":
-        st.info(f"Menampilkan data bulan **{label_bulan(bulan_pilih)}**. Pilih **Semua Bulan** di filter atas untuk melihat seluruh bulan.")
-    st.caption("Semua kolom bisa diedit. Tambah baris di bagian bawah tabel, hapus dengan memilih baris lalu tekan Delete. "
-               "Kolom Cek menandai harga yang berbeda dari tabel harga.")
-    editor = st.data_editor(
-        df, key=f"ed{S.ver}_{bulan_pilih}", num_rows="dynamic", width="stretch", hide_index=True,
+        st.info(f"Menampilkan data Kue bulan **{label_bulan(bulan_pilih)}**. Pilih **Semua Bulan** di filter atas untuk melihat seluruh bulan.")
+    st.caption("Tab khusus **Kue**. Semua kolom bisa diedit. Tambah baris di bawah tabel, hapus dengan memilih baris lalu tekan Delete.")
+
+    editor_kue = st.data_editor(
+        df_k,
+        key=f"ed_kue_{S.ver}_{bulan_pilih}",
+        num_rows="dynamic",
+        width="stretch",
+        hide_index=True,
         column_order=["status", "tgl", "akun", "produk", "qty", "harga", "laporan", "cek"],
         disabled=["status", "cek"],
         column_config={
@@ -440,39 +475,33 @@ with t2:
             "cek": "Cek",
         },
     )
-    hasil_tampil = core.lengkapi(editor, S.varian, akun_nama[0], hari_ini())
-    kolom_cmp = core.KOLOM
-    if not hasil_tampil[kolom_cmp].reset_index(drop=True).equals(df[kolom_cmp].reset_index(drop=True)):
-        if bulan_pilih != "Semua Bulan" and len(df_lengkap):
-            mask_lain = pd.to_datetime(df_lengkap["tgl"], errors="coerce").dt.strftime("%Y-%m") != bulan_pilih
-            S.df = pd.concat([df_lengkap[mask_lain], hasil_tampil], ignore_index=True)
-        else:
-            S.df = hasil_tampil
-        S.ver += 1
-        simpan()
-        st.rerun()
+    hasil_kue = core.lengkapi(editor_kue, S.varian, akun_nama[0], hari_ini())
+    _sinkronkan_perubahan_tab(hasil_kue, df_k, "Kue")
 
-    if len(df):
-        tot = int((df["qty"] * df["harga"]).sum())
-        st.write(f"**Total semua baris:** {int(df['qty'].sum())} item, {fmt_rp(tot)}")
-        salah = df[df["cek"] != ""]
-        if len(salah):
-            st.warning(f"{len(salah)} baris punya harga yang berbeda dari tabel harga. Periksa kolom Cek.")
+    if len(df_k):
+        tot_k = int((df_k["qty"] * df_k["harga"]).sum())
+        st.write(f"**Total Kue:** {int(df_k['qty'].sum())} item, {fmt_rp(tot_k)}")
+        salah_k = df_k[df_k["cek"] != ""]
+        if len(salah_k):
+            st.warning(f"{len(salah_k)} baris Kue punya harga yang berbeda dari tabel harga. Periksa kolom Cek.")
 
-        st.subheader("Ekspor Excel")
-        rentang = st.date_input("Rentang tanggal", value=(df["tgl"].min(), df["tgl"].max()),
-                                key=f"exp_{bulan_pilih}_{S.ver}")
-        if isinstance(rentang, tuple) and len(rentang) == 2:
-            dfx = df[(df["tgl"] >= rentang[0]) & (df["tgl"] <= rentang[1])]
-            e1, e2 = st.columns(2)
-            e1.download_button("Unduh Laporan_Kue.xlsx", core.build_xlsx(dfx, "Kue", S.varian, S.akun),
-                               "Laporan_Kue.xlsx",
-                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            e2.download_button("Unduh Laporan_UMKM.xlsx", core.build_xlsx(dfx, "UMKM", S.varian, S.akun),
-                               "Laporan_UMKM.xlsx",
-                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.subheader("Ekspor Excel Kue")
+        rentang_k = st.date_input(
+            "Rentang tanggal Kue",
+            value=(df_k["tgl"].min(), df_k["tgl"].max()),
+            key=f"exp_kue_{bulan_pilih}_{S.ver}",
+        )
+        if isinstance(rentang_k, tuple) and len(rentang_k) == 2:
+            dfx_k = df_k[(df_k["tgl"] >= rentang_k[0]) & (df_k["tgl"] <= rentang_k[1])]
+            st.download_button(
+                "Unduh Laporan_Kue.xlsx",
+                core.build_xlsx(dfx_k, "Kue", S.varian, S.akun),
+                "Laporan_Kue.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"dl_kue_{S.ver}",
+            )
         else:
-            st.info("Pilih tanggal awal dan tanggal akhir.")
+            st.info("Pilih tanggal awal dan tanggal akhir untuk ekspor Kue.")
 
     with st.expander("Stok masuk (dari pesan 'stok baru ...' / Telegram)"):
         st.caption("Catatan stok baru disimpan terpisah dari transaksi penjualan agar tidak masuk ke pendapatan atau ekspor Excel jualan.")
@@ -534,17 +563,41 @@ with t2:
 
             df_stok_filtered = df_stok_filtered.reset_index(drop=True)
             total_qty_stok = int(df_stok_filtered["qty"].sum()) if len(df_stok_filtered) else 0
-            st.caption(f"Menampilkan **{len(df_stok_filtered)} baris** (Total Qty: **{total_qty_stok}**)")
+            qty_kue_stok = int(df_stok_filtered.loc[df_stok_filtered["laporan"] == "Kue", "qty"].sum()) if len(df_stok_filtered) else 0
+            qty_umkm_stok = int(df_stok_filtered.loc[df_stok_filtered["laporan"] == "UMKM", "qty"].sum()) if len(df_stok_filtered) else 0
+
+            st.caption(
+                f"Menampilkan **{len(df_stok_filtered)} baris** — "
+                f"Total Qty: **{total_qty_stok}** (Kue: **{qty_kue_stok}**, UMKM: **{qty_umkm_stok}**)"
+            )
+
+            df_stok_tabel = df_stok_filtered.copy()
+            if len(df_stok_tabel):
+                df_stok_tabel["tgl_str"] = pd.to_datetime(df_stok_tabel["tgl"], errors="coerce").dt.strftime("%d/%m/%Y")
+                baris_total_stok = pd.DataFrame([{
+                    "tgl_str": "TOTAL",
+                    "akun": "-" if lokasi_pilih == "Semua Lokasi" else lokasi_pilih,
+                    "produk": f"{len(df_stok_filtered)} item",
+                    "qty": total_qty_stok,
+                    "laporan": f"Kue:{qty_kue_stok} | UMKM:{qty_umkm_stok}",
+                    "sumber": "-",
+                }])
+                df_stok_tampil_grid = pd.concat(
+                    [df_stok_tabel[["tgl_str", "akun", "produk", "qty", "laporan", "sumber"]], baris_total_stok],
+                    ignore_index=True,
+                )
+            else:
+                df_stok_tampil_grid = pd.DataFrame(columns=["tgl_str", "akun", "produk", "qty", "laporan", "sumber"])
 
             st.dataframe(
-                df_stok_filtered,
+                df_stok_tampil_grid,
                 width="stretch",
                 hide_index=True,
                 column_config={
-                    "tgl": st.column_config.DateColumn("Tanggal", format="DD/MM/YYYY"),
+                    "tgl_str": "Tanggal",
                     "akun": "Lokasi / Akun",
                     "produk": "Produk",
-                    "qty": "Qty Stok",
+                    "qty": st.column_config.NumberColumn("Qty Stok", format="%d"),
                     "laporan": "Laporan",
                     "sumber": "Sumber",
                 },
@@ -553,10 +606,7 @@ with t2:
             st.markdown("**Reset / Hapus Stok Masuk**")
             cakupan_reset_stok = st.radio(
                 "Pilih data stok yang ingin dihapus",
-                [
-                    "Sesuai filter saat ini",
-                    "Semua data stok masuk",
-                ],
+                ["Sesuai filter saat ini", "Semua data stok masuk"],
                 horizontal=True,
                 key=f"stok_rst_mode_{S.ver}",
             )
@@ -590,7 +640,80 @@ with t2:
         else:
             st.caption("Belum ada data stok masuk tercatat.")
 
-    with st.expander("Produk yang belum dikenal (cek salah tulis atau beda singkatan)"):
+# ---------- tab 2b: transaksi & ekspor umkm (harga asli, harga jual, laba kotor & laba bersih) ----------
+with t_umkm:
+    df_u = df_umkm_aktif
+    if bulan_pilih != "Semua Bulan":
+        st.info(f"Menampilkan data UMKM bulan **{label_bulan(bulan_pilih)}**. Pilih **Semua Bulan** di filter atas untuk melihat seluruh bulan.")
+    st.caption("Tab khusus **UMKM** (terpisah dari Kue). Anda bisa mengatur **Harga Asli** (modal per daerah) dan **Harga Jual** per baris, "
+               "serta biaya tambahan/ongkir untuk menghitung **Laba Kotor** dan **Laba Bersih**.")
+
+    u_biaya_col1, u_biaya_col2 = st.columns([1.4, 2.6])
+    biaya_extra_inp = u_biaya_col1.number_input(
+        "Biaya / Ongkir UMKM tambahan (Rp)",
+        min_value=0,
+        step=5000,
+        value=int(S.biaya_umkm),
+        key=f"biaya_umkm_{S.ver}",
+    )
+    if int(biaya_extra_inp) != int(S.biaya_umkm):
+        S.biaya_umkm = int(biaya_extra_inp)
+        simpan()
+
+    rk_u = core.ringkasan_umkm(df_u, biaya_tambahan=S.biaya_umkm)
+    um1, um2, um3, um4 = st.columns(4)
+    um1.metric("Pendapatan (Harga Jual)", fmt_rp(rk_u["omzet"]))
+    um2.metric("Modal (Harga Asli)", fmt_rp(rk_u["modal_asli"]))
+    um3.metric("Laba Kotor", fmt_rp(rk_u["laba_kotor"]))
+    um4.metric("Laba Bersih", fmt_rp(rk_u["laba_bersih"]), delta=f"Biaya: {fmt_rp(rk_u['biaya'])}", delta_color="off")
+
+    editor_umkm = st.data_editor(
+        df_u,
+        key=f"ed_umkm_{S.ver}_{bulan_pilih}",
+        num_rows="dynamic",
+        width="stretch",
+        hide_index=True,
+        column_order=["status", "tgl", "akun", "produk", "qty", "harga_asli", "harga", "biaya", "laporan", "cek"],
+        disabled=["status", "cek"],
+        column_config={
+            "status": "Status",
+            "tgl": st.column_config.DateColumn("Tanggal", format="DD/MM/YYYY"),
+            "akun": st.column_config.SelectboxColumn("Daerah / Akun", options=akun_nama),
+            "produk": "Produk",
+            "qty": st.column_config.NumberColumn("Qty", min_value=0, step=1),
+            "harga_asli": st.column_config.NumberColumn("Harga asli", min_value=0, step=500),
+            "harga": st.column_config.NumberColumn("Harga jual", min_value=0, step=500),
+            "biaya": st.column_config.NumberColumn("Biaya baris", min_value=0, step=500),
+            "laporan": st.column_config.SelectboxColumn("Laporan", options=["UMKM", "Kue"]),
+            "cek": "Cek",
+        },
+    )
+    hasil_umkm = core.lengkapi(editor_umkm, S.varian, akun_nama[0], hari_ini())
+    _sinkronkan_perubahan_tab(hasil_umkm, df_u, "UMKM")
+
+    if len(df_u):
+        st.subheader("Ekspor Excel UMKM")
+        st.caption("File Excel UMKM menyertakan kolom Harga Asli, Harga Jual, Laba Kotor, Biaya/Ongkir, Laba Bersih, serta rekap per daerah.")
+        rentang_u = st.date_input(
+            "Rentang tanggal UMKM",
+            value=(df_u["tgl"].min(), df_u["tgl"].max()),
+            key=f"exp_umkm_{bulan_pilih}_{S.ver}",
+        )
+        if isinstance(rentang_u, tuple) and len(rentang_u) == 2:
+            dfx_u = df_u[(df_u["tgl"] >= rentang_u[0]) & (df_u["tgl"] <= rentang_u[1])]
+            st.download_button(
+                "Unduh Laporan_UMKM.xlsx",
+                core.build_xlsx(dfx_u, "UMKM", S.varian, S.akun),
+                "Laporan_UMKM.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"dl_umkm_{S.ver}",
+            )
+        else:
+            st.info("Pilih tanggal awal dan tanggal akhir untuk ekspor UMKM.")
+
+# ---------- tab 3: pengaturan & utilitas data ----------
+with t3:
+    with st.expander("Produk yang belum dikenal (cek salah tulis atau beda singkatan)", expanded=False):
         belum = core.nama_belum_dikenal(df_lengkap, S.varian)
         if not belum:
             st.caption("Semua nama produk sudah ada di tabel singkatan.")
@@ -609,7 +732,7 @@ with t2:
                 S.pesan = f"{nm} sekarang dibaca sebagai {tujuan} ({jml} baris diperbarui)."
                 st.rerun()
 
-    with st.expander("Hapus data per tanggal"):
+    with st.expander("Hapus data per tanggal", expanded=False):
         if len(df_lengkap):
             h1, h2 = st.columns(2)
             d_dari = h1.date_input("Dari tanggal", value=df_lengkap["tgl"].min(), key=f"hd{S.ver}")
@@ -628,7 +751,7 @@ with t2:
         else:
             st.caption("Belum ada data.")
 
-    with st.expander("Kembalikan baris ke hasil bacaan awal"):
+    with st.expander("Kembalikan baris ke hasil bacaan awal", expanded=False):
         ocr_idx = [i for i, r in df_lengkap.iterrows() if r["status"] == "Diedit manual"]
         if ocr_idx:
             pilih = st.selectbox("Baris yang diedit", ocr_idx,
@@ -641,18 +764,29 @@ with t2:
         else:
             st.caption("Belum ada baris hasil foto yang diedit.")
 
-# ---------- tab 3: pengaturan ----------
-with t3:
     st.subheader("Tabel singkatan dan harga")
-    st.caption("Kode di nota (misalnya ORI, CP) diubah otomatis ke nama varian, dan harga dipakai untuk memeriksa hasil bacaan. "
+    st.caption("Kode di nota diubah otomatis ke nama varian. Untuk UMKM, isi **harga jual** dan **harga asli** (bisa disesuaikan per daerah di tab UMKM). "
                "Item yang tidak ada di tabel ini masuk UMKM, kecuali namanya mengandung LKP atau totebag.")
-    v = st.data_editor(pd.DataFrame(S.varian, columns=["kode", "nama", "harga", "laporan"]),
-                       key="vt", num_rows="dynamic", width="stretch", hide_index=True,
-                       column_config={"laporan": st.column_config.SelectboxColumn("laporan", options=["Kue", "UMKM"]),
-                                      "harga": st.column_config.NumberColumn("harga", min_value=0, step=500)})
+    v = st.data_editor(
+        pd.DataFrame(S.varian, columns=["kode", "nama", "harga", "harga_asli", "laporan"]),
+        key="vt",
+        num_rows="dynamic",
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "laporan": st.column_config.SelectboxColumn("laporan", options=["Kue", "UMKM"]),
+            "harga": st.column_config.NumberColumn("harga jual", min_value=0, step=500),
+            "harga_asli": st.column_config.NumberColumn("harga asli", min_value=0, step=500),
+        },
+    )
     varian_baru = [
-        {"kode": str(r.kode or "").strip().upper(), "nama": str(r.nama or "").strip().upper(),
-         "harga": core.to_int(r.harga), "laporan": r.laporan if r.laporan in ("Kue", "UMKM") else "Kue"}
+        {
+            "kode": str(r.kode or "").strip().upper(),
+            "nama": str(r.nama or "").strip().upper(),
+            "harga": core.to_int(r.harga),
+            "harga_asli": core.to_int(r.harga_asli),
+            "laporan": r.laporan if r.laporan in ("Kue", "UMKM") else "Kue",
+        }
         for r in v.itertuples() if str(r.kode or "").strip() or str(r.nama or "").strip()
     ]
     if varian_baru != S.varian:
@@ -685,7 +819,7 @@ with t3:
 
     st.subheader("Cadangan data")
     st.caption("Server gratis bisa menghapus data saat aplikasi di-restart atau lama tidak dipakai. Unduh cadangan secara berkala.")
-    cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes, df_stok=S.df_stok), ensure_ascii=False)
+    cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes, df_stok=S.df_stok, biaya_umkm=S.biaya_umkm), ensure_ascii=False)
     st.download_button("Unduh cadangan (.json)", cad, "cadangan-laporan.json", "application/json")
     up = st.file_uploader("Pulihkan dari cadangan", type=["json"], key="rs")
     if up is not None and st.button("Ganti semua data dengan cadangan ini"):
@@ -694,6 +828,7 @@ with t3:
             S.df = s["df"]
             S.df_stok = s.get("stok", core.kosong_stok())
             S.akun, S.varian, S.hashes = s["akun"], s["varian"], s["hashes"]
+            S.biaya_umkm = s.get("biaya_umkm", 0)
             S.ver += 1
             simpan()
             st.rerun()
