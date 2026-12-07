@@ -14,12 +14,15 @@ from PIL import Image, ImageOps
 
 TUJUAN = ["PROB", "LMJ", "MANGLI", "KAMPUS"]
 OCR = "Dari foto (OCR)"
-KOLOM = ["tgl", "akun", "produk", "qty", "harga", "laporan", "sumber",
-         "raw_tgl", "raw_produk", "raw_qty", "raw_harga", "raw_laporan", "kunci"]
+KOLOM = [
+    "tgl", "akun", "produk", "qty", "harga", "harga_asli", "biaya",
+    "laporan", "sumber", "raw_tgl", "raw_produk", "raw_qty", "raw_harga",
+    "raw_laporan", "kunci",
+]
 KOLOM_STOK = ["tgl", "akun", "produk", "qty", "laporan", "sumber"]
 
 DEF_VARIAN = [
-    {"kode": k, "nama": n, "harga": h, "laporan": "Kue"}
+    {"kode": k, "nama": n, "harga": h, "harga_asli": int(round(h * 0.75)), "laporan": "Kue"}
     for k, n, h in [
         ("ORI", "ORIGINAL", 36000), ("CP", "CHOCOPANDAN", 38000),
         ("CC", "CHOCOCOOKIES", 38000), ("BR", "BROWNIES", 40000),
@@ -199,11 +202,14 @@ def baris_dari_items(items, akun, jenis, tgl_bawaan, varian, kunci_dasar):
         v = kenal(nm, varian)
         jm = to_int(x.get("jumlah"))
         hg = to_int(x.get("harga")) or (round(jm / qty) if jm else (v["harga"] if v else 0))
+        hg_asli = to_int(x.get("harga_asli")) or (to_int(v.get("harga_asli")) if v else 0)
+        biaya_val = to_int(x.get("biaya"))
         tgl = parse_tanggal(x.get("tanggal")) or tgl_bawaan
         produk = v["nama"] if v else nm.upper()
         lap = jenis or (v["laporan"] if v else route(nm, varian))
         rows.append({
-            "tgl": tgl, "akun": akun, "produk": produk, "qty": qty, "harga": hg,
+            "tgl": tgl, "akun": akun, "produk": produk, "qty": qty,
+            "harga": hg, "harga_asli": hg_asli, "biaya": biaya_val,
             "laporan": lap, "sumber": OCR, "raw_tgl": tgl, "raw_produk": produk,
             "raw_qty": qty, "raw_harga": hg, "raw_laporan": lap,
             "kunci": f"{kunci_dasar}|{i}",
@@ -311,7 +317,7 @@ def hapus_stok(df_stok, dari=None, sampai=None, lokasi=None):
     return d[~m].reset_index(drop=True), int(m.sum())
 
 
-# ---------- tabel transaksi ----------
+# ---------- tabel transaksi & ringkasan UMKM ----------
 def kosong():
     return pd.DataFrame(columns=KOLOM)
 
@@ -326,7 +332,7 @@ def lengkapi(df, varian, akun_default, tgl_default):
     df["tgl"] = df["tgl"].where(df["tgl"].notna(), tgl_default)
     df["produk"] = df["produk"].fillna("").astype(str).str.strip().str.upper()
     df["laporan"] = df["laporan"].where(df["laporan"].isin(["Kue", "UMKM"]), None)
-    for c in ("qty", "harga"):
+    for c in ("qty", "harga", "harga_asli", "biaya"):
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype(int)
 
     def rapikan(r):
@@ -337,6 +343,17 @@ def lengkapi(df, varian, akun_default, tgl_default):
         return r["laporan"]
 
     df["laporan"] = df.apply(rapikan, axis=1) if len(df) else df["laporan"]
+
+    def isi_harga_asli_bawaan(r):
+        if int(r["harga_asli"]) > 0:
+            return int(r["harga_asli"])
+        v = kenal(r["produk"], varian)
+        if v and to_int(v.get("harga_asli")) > 0:
+            return to_int(v.get("harga_asli"))
+        return 0
+
+    if len(df):
+        df["harga_asli"] = df.apply(isi_harga_asli_bawaan, axis=1).astype(int)
 
     def beda(r):
         for a, b in (("tgl", "raw_tgl"), ("produk", "raw_produk"), ("qty", "raw_qty"),
@@ -368,6 +385,35 @@ def lengkapi(df, varian, akun_default, tgl_default):
     return df.sort_values("tgl", kind="stable").reset_index(drop=True) if len(df) else df
 
 
+def ringkasan_umkm(df_umkm, biaya_tambahan=0):
+    """Hitung omzet jualan, modal harga asli, laba kotor, biaya, dan laba bersih UMKM."""
+    biaya_extra = to_int(biaya_tambahan)
+    if df_umkm is None or not len(df_umkm):
+        return {
+            "qty": 0,
+            "omzet": 0,
+            "modal_asli": 0,
+            "laba_kotor": 0,
+            "biaya": biaya_extra,
+            "laba_bersih": -biaya_extra,
+        }
+    qty = int(df_umkm["qty"].sum())
+    omzet = int((df_umkm["qty"] * df_umkm["harga"]).sum())
+    modal_asli = int((df_umkm["qty"] * df_umkm["harga_asli"]).sum())
+    biaya_baris = int(df_umkm["biaya"].sum()) if "biaya" in df_umkm else 0
+    total_biaya = biaya_baris + biaya_extra
+    laba_kotor = omzet - modal_asli
+    laba_bersih = laba_kotor - total_biaya
+    return {
+        "qty": qty,
+        "omzet": omzet,
+        "modal_asli": modal_asli,
+        "laba_kotor": laba_kotor,
+        "biaya": total_biaya,
+        "laba_bersih": laba_bersih,
+    }
+
+
 def kembalikan(df, idx):
     """Kembalikan baris OCR ke hasil bacaan awal."""
     df = df.copy()
@@ -377,7 +423,7 @@ def kembalikan(df, idx):
     return df
 
 
-# ---------- Excel (Sheet1 per tanggal ke kanan + DRIVER jadi 1 tanpa tanggal) ----------
+# ---------- Excel (Kue per tanggal ke kanan + DRIVER; UMKM dengan Harga Asli, Harga Jual, Laba Kotor & Laba Bersih) ----------
 NAMA_BULAN_ID = [
     "", "JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
     "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER",
@@ -407,8 +453,7 @@ def _tujuan_utama(akun_nama, tujuan_map):
     return "KAMPUS"
 
 
-def build_xlsx(df, lap, varian, akun):
-    d = df[df["laporan"] == lap].copy()
+def _build_xlsx_kue(d, varian, akun):
     tujuan_akun = {a["nama"]: a["tujuan"] for a in akun}
 
     urutan_default = list(dict.fromkeys(v["nama"] for v in varian))
@@ -452,7 +497,7 @@ def build_xlsx(df, lap, varian, akun):
         if nm not in varian_list:
             varian_list.append(nm)
     if not varian_list:
-        varian_list = list(dict.fromkeys(v["nama"] for v in varian if v.get("laporan") == lap)) or urutan_default[:10]
+        varian_list = list(dict.fromkeys(v["nama"] for v in varian if v.get("laporan") == "Kue")) or urutan_default[:10]
 
     fill_hdr_navy = PatternFill("solid", fgColor="D9E1F2")
     fill_date_bar = PatternFill("solid", fgColor="E9EDF4")
@@ -489,21 +534,18 @@ def build_xlsx(df, lap, varian, akun):
     num_fmt_dash = '#,##0;(#,##0);"-"'
 
     wb = Workbook()
-
     ws1 = wb.active
     ws1.title = "Sheet1"
 
-    font_hdr_white = Font(name="Calibri", size=10, bold=True, color="000000")
-
     ws1.merge_cells("A4:A5")
     ws1["A4"] = "VARIAN"
-    ws1["A4"].font = font_hdr_white
+    ws1["A4"].font = font_hdr
     ws1["A4"].alignment = align_center
     ws1["A4"].fill = fill_hdr_navy
 
     ws1.merge_cells("B4:B5")
     ws1["B4"] = "HARGA"
-    ws1["B4"].font = font_hdr_white
+    ws1["B4"].font = font_hdr
     ws1["B4"].alignment = align_center
     ws1["B4"].fill = fill_hdr_navy
 
@@ -542,18 +584,18 @@ def build_xlsx(df, lap, varian, akun):
 
         ws1.merge_cells(start_row=3, start_column=c_blk_start, end_row=3, end_column=c_blk_end)
         c_tgl = ws1.cell(3, c_blk_start, tgl_label)
-        c_tgl.font = Font(name="Calibri", size=11, bold=True, color="000000")
+        c_tgl.font = font_bold
         c_tgl.alignment = align_center
         for cc in range(c_blk_start, c_blk_end + 1):
             ws1.cell(3, cc).border = border_thin
             ws1.cell(3, cc).fill = fill_date_bar
 
         ws1.merge_cells(start_row=4, start_column=c_blk_start, end_row=5, end_column=c_blk_start)
-        ws1.cell(4, c_blk_start, "TOTAL").font = font_hdr_white
+        ws1.cell(4, c_blk_start, "TOTAL").font = font_hdr
         ws1.cell(4, c_blk_start).alignment = align_center
 
         ws1.merge_cells(start_row=4, start_column=c_blk_start + 1, end_row=5, end_column=c_blk_start + 1)
-        ws1.cell(4, c_blk_start + 1, "TOTAL Rp").font = font_hdr_white
+        ws1.cell(4, c_blk_start + 1, "TOTAL Rp").font = font_hdr
         ws1.cell(4, c_blk_start + 1).alignment = align_center
 
         for j, tuj in enumerate(TUJUAN):
@@ -689,7 +731,7 @@ def build_xlsx(df, lap, varian, akun):
 
     ws2.merge_cells("A1:A2")
     ws2["A1"] = "VARIAN"
-    ws2["A1"].font = font_hdr_white
+    ws2["A1"].font = font_hdr
     ws2["A1"].alignment = align_center
     ws2["A1"].fill = fill_hdr_navy
     ws2["A1"].border = border_thin
@@ -698,7 +740,7 @@ def build_xlsx(df, lap, varian, akun):
 
     ws2.merge_cells("B1:B2")
     ws2["B1"] = "TOTAL"
-    ws2["B1"].font = font_hdr_white
+    ws2["B1"].font = font_hdr
     ws2["B1"].alignment = align_center
     ws2["B1"].fill = fill_hdr_navy
     ws2["B1"].border = border_thin
@@ -778,8 +820,195 @@ def build_xlsx(df, lap, varian, akun):
     return buf.getvalue()
 
 
+def _build_xlsx_umkm(d, varian, akun):
+    """Bangun Excel khusus UMKM dengan Harga Asli, Harga Jual, Laba Kotor, Biaya, dan Laba Bersih."""
+    wb = Workbook()
+
+    # Sheet 1: Detail Transaksi UMKM (mendukung harga asli & harga jual berbeda per daerah)
+    ws = wb.active
+    ws.title = "UMKM_Detail"
+
+    fill_hdr = PatternFill("solid", fgColor="D9E1F2")
+    fill_tot = PatternFill("solid", fgColor="E9EDF4")
+    fill_laba = PatternFill("solid", fgColor="C6E0B4")
+    thin = Side(style="thin", color="000000")
+    double_b = Side(style="double", color="000000")
+    border_cell = Border(left=thin, right=thin, top=thin, bottom=thin)
+    border_tot = Border(left=thin, right=thin, top=thin, bottom=double_b)
+
+    font_hdr = Font(name="Calibri", size=10, bold=True)
+    font_reg = Font(name="Calibri", size=11, bold=False)
+    font_bold = Font(name="Calibri", size=11, bold=True)
+    num_int = "#,##0"
+
+    headers = [
+        "TANGGAL", "DAERAH / AKUN", "PRODUK", "QTY",
+        "HARGA ASLI", "HARGA JUAL", "TOTAL HARGA ASLI",
+        "TOTAL HARGA JUAL", "LABA KOTOR", "BIAYA / ONGKIR", "LABA BERSIH",
+    ]
+    for c_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(1, c_idx, h_text)
+        cell.font = font_hdr
+        cell.fill = fill_hdr
+        cell.border = border_cell
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    d_sorted = d.sort_values(["tgl", "akun", "produk"], kind="stable").reset_index(drop=True)
+    start_r = 2
+    for idx, r in d_sorted.iterrows():
+        rn = start_r + idx
+        qty_v = int(r.get("qty") or 0)
+        hg_asli_v = int(r.get("harga_asli") or 0)
+        hg_jual_v = int(r.get("harga") or 0)
+        biaya_v = int(r.get("biaya") or 0)
+
+        ws.cell(rn, 1, _fmt_tgl_id(r.get("tgl"))).alignment = Alignment(horizontal="center", vertical="center")
+        ws.cell(rn, 2, str(r.get("akun") or "").upper()).alignment = Alignment(horizontal="left", vertical="center")
+        ws.cell(rn, 3, str(r.get("produk") or "").upper()).alignment = Alignment(horizontal="left", vertical="center")
+
+        c_qty = ws.cell(rn, 4, qty_v)
+        c_ha = ws.cell(rn, 5, hg_asli_v)
+        c_hj = ws.cell(rn, 6, hg_jual_v)
+        c_tha = ws.cell(rn, 7, f"=D{rn}*E{rn}")
+        c_thj = ws.cell(rn, 8, f"=D{rn}*F{rn}")
+        c_lk = ws.cell(rn, 9, f"=H{rn}-G{rn}")
+        c_by = ws.cell(rn, 10, biaya_v)
+        c_lb = ws.cell(rn, 11, f"=I{rn}-J{rn}")
+
+        for col_i in range(1, 12):
+            c_item = ws.cell(rn, col_i)
+            c_item.font = font_reg
+            c_item.border = border_cell
+            if col_i >= 4:
+                c_item.alignment = Alignment(horizontal="right", vertical="center")
+                c_item.number_format = num_int
+
+    end_r = start_r + len(d_sorted) - 1 if len(d_sorted) else start_r
+    tot_r = end_r + 1 if len(d_sorted) else start_r + 1
+
+    ws.cell(tot_r, 1, "TOTAL").alignment = Alignment(horizontal="center", vertical="center")
+    ws.cell(tot_r, 2, "")
+    ws.cell(tot_r, 3, f"{len(d_sorted)} baris")
+
+    for col_i in range(4, 12):
+        col_let = L(col_i)
+        if len(d_sorted):
+            c_t = ws.cell(tot_r, col_i, f"=SUM({col_let}{start_r}:{col_let}{end_r})")
+        else:
+            c_t = ws.cell(tot_r, col_i, 0)
+        c_t.alignment = Alignment(horizontal="right", vertical="center")
+        c_t.number_format = num_int
+
+    for col_i in range(1, 12):
+        ct = ws.cell(tot_r, col_i)
+        ct.font = font_bold
+        ct.border = border_tot
+        ct.fill = fill_laba if col_i in (9, 11) else fill_tot
+
+    # Kotak ringkasan laba UMKM di bawah tabel
+    sum_start = tot_r + 2
+    ringkasan_rows = [
+        ("TOTAL PENDAPATAN / HARGA JUAL", f"=H{tot_r}"),
+        ("TOTAL HARGA ASLI (MODAL)", f"=G{tot_r}"),
+        ("LABA KOTOR UMKM", f"=I{tot_r}"),
+        ("TOTAL BIAYA / ONGKIR", f"=J{tot_r}"),
+        ("LABA BERSIH UMKM", f"=K{tot_r}"),
+    ]
+    for offset, (label_r, formula_r) in enumerate(ringkasan_rows):
+        rr = sum_start + offset
+        c_lbl = ws.cell(rr, 3, label_r)
+        c_val = ws.cell(rr, 4, formula_r)
+        is_main = offset in (2, 4)
+        c_lbl.font = font_bold if is_main else font_reg
+        c_val.font = font_bold if is_main else font_reg
+        c_lbl.alignment = Alignment(horizontal="left", vertical="center")
+        c_val.alignment = Alignment(horizontal="right", vertical="center")
+        c_val.number_format = num_int
+        for cc in (3, 4):
+            ws.cell(rr, cc).border = border_cell
+            if is_main:
+                ws.cell(rr, cc).fill = fill_laba
+
+    col_widths = {
+        1: 18, 2: 18, 3: 28, 4: 10, 5: 15, 6: 15,
+        7: 18, 8: 18, 9: 16, 10: 16, 11: 16,
+    }
+    for c_i, w_val in col_widths.items():
+        ws.column_dimensions[L(c_i)].width = w_val
+    ws.freeze_panes = "D2"
+
+    # Sheet 2: Rekap per Daerah / Akun UMKM
+    ws_daerah = wb.create_sheet(title="UMKM_Per_Daerah")
+    h_daerah = [
+        "DAERAH / AKUN", "QTY", "HARGA ASLI", "HARGA JUAL",
+        "LABA KOTOR", "BIAYA / ONGKIR", "LABA BERSIH",
+    ]
+    for c_idx, h_text in enumerate(h_daerah, start=1):
+        cell = ws_daerah.cell(1, c_idx, h_text)
+        cell.font = font_hdr
+        cell.fill = fill_hdr
+        cell.border = border_cell
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    daerah_list = sorted({str(r.get("akun") or "").upper() for _, r in d_sorted.iterrows() if str(r.get("akun") or "").strip()})
+    for idx_d, d_nama in enumerate(daerah_list):
+        rn = 2 + idx_d
+        sub = d_sorted[d_sorted["akun"].astype(str).str.upper() == d_nama]
+        q_sum = int(sub["qty"].sum())
+        ha_sum = int((sub["qty"] * sub["harga_asli"]).sum())
+        hj_sum = int((sub["qty"] * sub["harga"]).sum())
+        by_sum = int(sub["biaya"].sum())
+
+        ws_daerah.cell(rn, 1, d_nama).alignment = Alignment(horizontal="left", vertical="center")
+        ws_daerah.cell(rn, 2, q_sum)
+        ws_daerah.cell(rn, 3, ha_sum)
+        ws_daerah.cell(rn, 4, hj_sum)
+        ws_daerah.cell(rn, 5, f"=D{rn}-C{rn}")
+        ws_daerah.cell(rn, 6, by_sum)
+        ws_daerah.cell(rn, 7, f"=E{rn}-F{rn}")
+
+        for col_i in range(1, 8):
+            c_item = ws_daerah.cell(rn, col_i)
+            c_item.font = font_reg
+            c_item.border = border_cell
+            if col_i >= 2:
+                c_item.alignment = Alignment(horizontal="right", vertical="center")
+                c_item.number_format = num_int
+
+    d_tot_r = 2 + len(daerah_list)
+    ws_daerah.cell(d_tot_r, 1, "TOTAL").alignment = Alignment(horizontal="center", vertical="center")
+    for col_i in range(2, 8):
+        col_let = L(col_i)
+        if len(daerah_list):
+            c_t = ws_daerah.cell(d_tot_r, col_i, f"=SUM({col_let}2:{col_let}{d_tot_r - 1})")
+        else:
+            c_t = ws_daerah.cell(d_tot_r, col_i, 0)
+        c_t.alignment = Alignment(horizontal="right", vertical="center")
+        c_t.number_format = num_int
+    for col_i in range(1, 8):
+        ct = ws_daerah.cell(d_tot_r, col_i)
+        ct.font = font_bold
+        ct.border = border_tot
+        ct.fill = fill_laba if col_i in (5, 7) else fill_tot
+
+    for c_i in range(1, 8):
+        ws_daerah.column_dimensions[L(c_i)].width = 20 if c_i == 1 else 16
+    ws_daerah.freeze_panes = "B2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_xlsx(df, lap, varian, akun):
+    d = df[df["laporan"] == lap].copy()
+    if lap == "UMKM":
+        return _build_xlsx_umkm(d, varian, akun)
+    return _build_xlsx_kue(d, varian, akun)
+
+
 # ---------- penyimpanan ----------
-def ke_dict(df, akun, varian, hashes, df_stok=None):
+def ke_dict(df, akun, varian, hashes, df_stok=None, biaya_umkm=0):
     recs = []
     for r in df.to_dict("records"):
         recs.append({k: (v.isoformat() if isinstance(v, date) else (None if (isinstance(v, float) and v != v) else v))
@@ -797,6 +1026,7 @@ def ke_dict(df, akun, varian, hashes, df_stok=None):
         "varian": varian,
         "hashes": sorted(hashes),
         "stok": stok_recs,
+        "biaya_umkm": to_int(biaya_umkm),
     }
 
 
@@ -807,12 +1037,19 @@ def dari_dict(d):
     df_stok = pd.DataFrame(d.get("stok") or [], columns=KOLOM_STOK)
     if len(df_stok):
         df_stok["tgl"] = pd.to_datetime(df_stok["tgl"], errors="coerce").dt.date
+    varian_raw = d.get("varian") or DEF_VARIAN
+    varian_clean = []
+    for v in varian_raw:
+        item = dict(v)
+        item.setdefault("harga_asli", int(round(to_int(item.get("harga")) * 0.75)))
+        varian_clean.append(item)
     return {
         "df": df,
         "akun": d.get("akun") or DEF_AKUN,
-        "varian": d.get("varian") or DEF_VARIAN,
+        "varian": varian_clean,
         "hashes": set(d.get("hashes") or []),
         "stok": df_stok,
+        "biaya_umkm": to_int(d.get("biaya_umkm")),
     }
 
 
@@ -824,11 +1061,11 @@ def muat(path):
         return dari_dict({})
 
 
-def simpan(path, df, akun, varian, hashes, df_stok=None):
+def simpan(path, df, akun, varian, hashes, df_stok=None, biaya_umkm=0):
     try:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(ke_dict(df, akun, varian, hashes, df_stok=df_stok), f, ensure_ascii=False)
+            json.dump(ke_dict(df, akun, varian, hashes, df_stok=df_stok, biaya_umkm=biaya_umkm), f, ensure_ascii=False)
         os.replace(tmp, path)
     except OSError:
         pass
@@ -867,10 +1104,20 @@ def ubah_alias(df, varian, kode, nama_varian):
     varian = [dict(v) for v in varian]
     ada = next((v for v in varian if nz(v.get("kode")) == k), None)
     if ada:
-        ada.update(nama=target["nama"], harga=target["harga"], laporan=target["laporan"])
+        ada.update(
+            nama=target["nama"],
+            harga=target["harga"],
+            harga_asli=target.get("harga_asli", 0),
+            laporan=target["laporan"],
+        )
     elif not _varian_by_nama(varian, kode_n):
-        varian.append({"kode": kode_n, "nama": target["nama"], "harga": target["harga"],
-                       "laporan": target["laporan"]})
+        varian.append({
+            "kode": kode_n,
+            "nama": target["nama"],
+            "harga": target["harga"],
+            "harga_asli": target.get("harga_asli", 0),
+            "laporan": target["laporan"],
+        })
     df = df.copy()
     n = 0
     for i in df.index:
@@ -930,9 +1177,9 @@ def _jml_produk(df, produk, varian=None):
     return int(_cocok_produk(df, produk, varian).sum())
 
 
-PROMPT_ASISTEN = """Kamu asisten aplikasi laporan keuangan harian toko kue. Hari ini {hari} (WIB).
+PROMPT_ASISTEN = """Kamu asisten aplikasi laporan keuangan harian toko kue & UMKM. Hari ini {hari} (WIB).
 
-Tabel singkatan (kode -> nama varian | harga | laporan):
+Tabel singkatan (kode -> nama varian | harga jual | harga asli | laporan):
 {varian}
 
 Nama produk yang ada di data sekarang (nama | jumlah baris | status):
@@ -963,7 +1210,10 @@ Perintah pengguna: {perintah}"""
 
 
 def prompt_asisten(perintah, df, varian, akun_nama, hari, df_stok=None):
-    v = "\n".join(f"{x.get('kode')} -> {x.get('nama')} | {x.get('harga')} | {x.get('laporan')}" for x in varian) or "(kosong)"
+    v = "\n".join(
+        f"{x.get('kode')} -> {x.get('nama')} | jual {x.get('harga')} | asli {x.get('harga_asli', 0)} | {x.get('laporan')}"
+        for x in varian
+    ) or "(kosong)"
     cnt = {}
     if df is not None and len(df):
         for p in df["produk"]:
