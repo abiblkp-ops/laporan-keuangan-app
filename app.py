@@ -214,6 +214,7 @@ if "init" not in st.session_state:
         varian=s["varian"],
         hashes=s["hashes"],
         biaya_umkm=s.get("biaya_umkm", 0),
+        harga_umkm=s.get("harga_umkm", []),
         ver=0,
         init=True,
     )
@@ -228,6 +229,7 @@ def simpan():
         st.session_state.hashes,
         df_stok=st.session_state.df_stok,
         biaya_umkm=st.session_state.get("biaya_umkm", 0),
+        harga_umkm=st.session_state.get("harga_umkm", []),
     )
 
 
@@ -236,6 +238,7 @@ S.setdefault("chat", [])
 S.setdefault("usulan", [])
 S.setdefault("df_stok", core.kosong_stok())
 S.setdefault("biaya_umkm", 0)
+S.setdefault("harga_umkm", [])
 akun_nama = [a["nama"] for a in S.akun] or ["-"]
 
 # ---------- sidebar (pengaturan ai + asisten ai) ----------
@@ -315,7 +318,7 @@ with st.sidebar:
         st.rerun()
 
 # ---------- header, filter bulan & kartu pendapatan ----------
-df_lengkap = core.lengkapi(S.df, S.varian, akun_nama[0], hari_ini())
+df_lengkap = core.lengkapi(S.df, S.varian, akun_nama[0], hari_ini(), harga_umkm_list=S.harga_umkm)
 
 tgl_dt = pd.to_datetime(df_lengkap["tgl"], errors="coerce") if len(df_lengkap) else pd.Series(dtype="datetime64[ns]")
 bulan_tersedia = sorted({d.strftime("%Y-%m") for d in tgl_dt.dropna()}) if len(tgl_dt) else []
@@ -431,8 +434,10 @@ with t1:
                         continue
                     try:
                         it = client.interactions.create(model=model, input=core.foto_ke_input(raw))
-                        rows = core.baris_dari_items(core.items_dari_interaction(it), akun, jenis,
-                                                     tgl_b, S.varian, h)
+                        rows = core.baris_dari_items(
+                            core.items_dari_interaction(it), akun, jenis,
+                            tgl_b, S.varian, h, harga_umkm_list=S.harga_umkm,
+                        )
                         if not rows:
                             raise ValueError("Tidak ada baris produk yang terbaca")
                         baru += rows
@@ -475,7 +480,7 @@ with t_kue:
             "cek": "Cek",
         },
     )
-    hasil_kue = core.lengkapi(editor_kue, S.varian, akun_nama[0], hari_ini())
+    hasil_kue = core.lengkapi(editor_kue, S.varian, akun_nama[0], hari_ini(), harga_umkm_list=S.harga_umkm)
     _sinkronkan_perubahan_tab(hasil_kue, df_k, "Kue")
 
     if len(df_k):
@@ -640,13 +645,13 @@ with t_kue:
         else:
             st.caption("Belum ada data stok masuk tercatat.")
 
-# ---------- tab 2b: transaksi & ekspor umkm (harga asli, harga jual, laba kotor & laba bersih) ----------
+# ---------- tab 2b: transaksi & ekspor umkm (menu harga per akun/lokasi, tabel penjualan & rekap per lokasi) ----------
 with t_umkm:
     df_u = df_umkm_aktif
     if bulan_pilih != "Semua Bulan":
         st.info(f"Menampilkan data UMKM bulan **{label_bulan(bulan_pilih)}**. Pilih **Semua Bulan** di filter atas untuk melihat seluruh bulan.")
-    st.caption("Tab khusus **UMKM** (terpisah dari Kue). Anda bisa mengatur **Harga Asli** (modal per daerah) dan **Harga Jual** per baris, "
-               "serta biaya tambahan/ongkir untuk menghitung **Laba Kotor** dan **Laba Bersih**.")
+    st.caption("Tab khusus **UMKM** (terpisah dari Kue). Atur **Harga Asli** & **Harga Jual** per produk dan akun/lokasi, "
+               "lalu kelola **Tabel Penjualan UMKM** dan **Rekap per Akun / Lokasi**.")
 
     u_biaya_col1, u_biaya_col2 = st.columns([1.4, 2.6])
     biaya_extra_inp = u_biaya_col1.number_input(
@@ -667,6 +672,57 @@ with t_umkm:
     um3.metric("Laba Kotor", fmt_rp(rk_u["laba_kotor"]))
     um4.metric("Laba Bersih", fmt_rp(rk_u["laba_bersih"]), delta=f"Biaya: {fmt_rp(rk_u['biaya'])}", delta_color="off")
 
+    # 1. Tabel Menu Harga Asli & Harga Jual per Akun / Lokasi
+    with st.expander("Tabel Menu Harga Asli & Harga Jual UMKM (per Akun / Lokasi)", expanded=True):
+        st.caption("Isi **Harga Asli** dan **Harga Jual** untuk tiap produk & akun/lokasi (atau pilih **SEMUA** untuk berlaku di semua lokasi). "
+                   "Klik **Terapkan menu harga ke penjualan UMKM** untuk menyesuaikan harga pada baris transaksi UMKM.")
+        opsi_akun_menu = ["SEMUA"] + akun_nama
+        df_menu_awal = pd.DataFrame(S.harga_umkm or [], columns=core.KOLOM_HARGA_UMKM)
+        if not len(df_menu_awal):
+            df_menu_awal = pd.DataFrame([{
+                "produk": "",
+                "akun": akun_nama[0],
+                "harga_asli": 0,
+                "harga_jual": 0,
+            }])
+
+        ed_menu_umkm = st.data_editor(
+            df_menu_awal,
+            key=f"ed_menu_umkm_{S.ver}",
+            num_rows="dynamic",
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "produk": st.column_config.TextColumn("Nama / Kode Produk"),
+                "akun": st.column_config.SelectboxColumn("Akun / Lokasi", options=opsi_akun_menu),
+                "harga_asli": st.column_config.NumberColumn("Harga Asli", min_value=0, step=500),
+                "harga_jual": st.column_config.NumberColumn("Harga Jual", min_value=0, step=500),
+            },
+        )
+        menu_bersih = [
+            {
+                "produk": str(r.produk or "").strip().upper(),
+                "akun": str(r.akun or "SEMUA").strip().upper(),
+                "harga_asli": core.to_int(r.harga_asli),
+                "harga_jual": core.to_int(r.harga_jual),
+            }
+            for r in ed_menu_umkm.itertuples()
+            if str(r.produk or "").strip()
+        ]
+        if menu_bersih != S.harga_umkm:
+            S.harga_umkm = menu_bersih
+            simpan()
+
+        if st.button("Terapkan menu harga ke penjualan UMKM", key=f"apply_menu_umkm_{S.ver}"):
+            df_terbaru, jml_ubah = core.terapkan_menu_harga_ke_umkm(S.df, S.harga_umkm, S.varian)
+            S.df = df_terbaru
+            S.ver += 1
+            simpan()
+            S.pesan = f"Menu harga UMKM diterapkan ({jml_ubah} nilai harga/harga asli diperbarui)."
+            st.rerun()
+
+    # 2. Tabel Penjualan UMKM
+    st.subheader("Tabel Penjualan UMKM")
     editor_umkm = st.data_editor(
         df_u,
         key=f"ed_umkm_{S.ver}_{bulan_pilih}",
@@ -678,7 +734,7 @@ with t_umkm:
         column_config={
             "status": "Status",
             "tgl": st.column_config.DateColumn("Tanggal", format="DD/MM/YYYY"),
-            "akun": st.column_config.SelectboxColumn("Daerah / Akun", options=akun_nama),
+            "akun": st.column_config.SelectboxColumn("Akun / Lokasi", options=akun_nama),
             "produk": "Produk",
             "qty": st.column_config.NumberColumn("Qty", min_value=0, step=1),
             "harga_asli": st.column_config.NumberColumn("Harga asli", min_value=0, step=500),
@@ -688,12 +744,51 @@ with t_umkm:
             "cek": "Cek",
         },
     )
-    hasil_umkm = core.lengkapi(editor_umkm, S.varian, akun_nama[0], hari_ini())
+    hasil_umkm = core.lengkapi(editor_umkm, S.varian, akun_nama[0], hari_ini(), harga_umkm_list=S.harga_umkm)
     _sinkronkan_perubahan_tab(hasil_umkm, df_u, "UMKM")
 
+    # 3. Rekap Penjualan UMKM per Akun / Lokasi (mirip gaya rekap Kue per akun/lokasi)
     if len(df_u):
+        st.subheader("Rekap Penjualan UMKM per Akun / Lokasi")
+        rekap_rows = []
+        akun_terpakai = sorted({str(x).strip().upper() for x in df_u["akun"].dropna() if str(x).strip()})
+        for ak in akun_terpakai:
+            sub_ak = df_u[df_u["akun"].astype(str).str.strip().str.upper() == ak]
+            r_ak = core.ringkasan_umkm(sub_ak)
+            rekap_rows.append({
+                "Akun / Lokasi": ak,
+                "Qty": r_ak["qty"],
+                "Harga Asli (Modal)": r_ak["modal_asli"],
+                "Pendapatan (Harga Jual)": r_ak["omzet"],
+                "Laba Kotor": r_ak["laba_kotor"],
+                "Biaya Baris": r_ak["biaya"],
+                "Laba Bersih (sblm biaya extra)": r_ak["laba_bersih"],
+            })
+        rekap_rows.append({
+            "Akun / Lokasi": "TOTAL",
+            "Qty": rk_u["qty"],
+            "Harga Asli (Modal)": rk_u["modal_asli"],
+            "Pendapatan (Harga Jual)": rk_u["omzet"],
+            "Laba Kotor": rk_u["laba_kotor"],
+            "Biaya Baris": rk_u["biaya"],
+            "Laba Bersih (sblm biaya extra)": rk_u["laba_kotor"] - rk_u["biaya"],
+        })
+        st.dataframe(
+            pd.DataFrame(rekap_rows),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Qty": st.column_config.NumberColumn(format="%d"),
+                "Harga Asli (Modal)": st.column_config.NumberColumn(format="Rp %d"),
+                "Pendapatan (Harga Jual)": st.column_config.NumberColumn(format="Rp %d"),
+                "Laba Kotor": st.column_config.NumberColumn(format="Rp %d"),
+                "Biaya Baris": st.column_config.NumberColumn(format="Rp %d"),
+                "Laba Bersih (sblm biaya extra)": st.column_config.NumberColumn(format="Rp %d"),
+            },
+        )
+
         st.subheader("Ekspor Excel UMKM")
-        st.caption("File Excel UMKM menyertakan kolom Harga Asli, Harga Jual, Laba Kotor, Biaya/Ongkir, Laba Bersih, serta rekap per daerah.")
+        st.caption("File Excel UMKM menyertakan kolom Harga Asli, Harga Jual, Laba Kotor, Biaya/Ongkir, Laba Bersih, serta rekap per daerah & tanggal.")
         rentang_u = st.date_input(
             "Rentang tanggal UMKM",
             value=(df_u["tgl"].min(), df_u["tgl"].max()),
@@ -765,7 +860,7 @@ with t3:
             st.caption("Belum ada baris hasil foto yang diedit.")
 
     st.subheader("Tabel singkatan dan harga")
-    st.caption("Kode di nota diubah otomatis ke nama varian. Untuk UMKM, isi **harga jual** dan **harga asli** (bisa disesuaikan per daerah di tab UMKM). "
+    st.caption("Kode di nota diubah otomatis ke nama varian. Untuk UMKM, Anda juga bisa mengatur harga per akun/lokasi di tab Transaksi & Ekspor UMKM. "
                "Item yang tidak ada di tabel ini masuk UMKM, kecuali namanya mengandung LKP atau totebag.")
     v = st.data_editor(
         pd.DataFrame(S.varian, columns=["kode", "nama", "harga", "harga_asli", "laporan"]),
@@ -819,7 +914,13 @@ with t3:
 
     st.subheader("Cadangan data")
     st.caption("Server gratis bisa menghapus data saat aplikasi di-restart atau lama tidak dipakai. Unduh cadangan secara berkala.")
-    cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes, df_stok=S.df_stok, biaya_umkm=S.biaya_umkm), ensure_ascii=False)
+    cad = json.dumps(
+        core.ke_dict(
+            S.df, S.akun, S.varian, S.hashes,
+            df_stok=S.df_stok, biaya_umkm=S.biaya_umkm, harga_umkm=S.harga_umkm,
+        ),
+        ensure_ascii=False,
+    )
     st.download_button("Unduh cadangan (.json)", cad, "cadangan-laporan.json", "application/json")
     up = st.file_uploader("Pulihkan dari cadangan", type=["json"], key="rs")
     if up is not None and st.button("Ganti semua data dengan cadangan ini"):
@@ -829,6 +930,7 @@ with t3:
             S.df_stok = s.get("stok", core.kosong_stok())
             S.akun, S.varian, S.hashes = s["akun"], s["varian"], s["hashes"]
             S.biaya_umkm = s.get("biaya_umkm", 0)
+            S.harga_umkm = s.get("harga_umkm", [])
             S.ver += 1
             simpan()
             st.rerun()
