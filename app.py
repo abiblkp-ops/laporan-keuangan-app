@@ -64,7 +64,9 @@ with st.sidebar:
     st.caption("Data tersimpan sementara di server. Unduh cadangan secara berkala (tab Pengaturan & Cadangan).")
 
 st.title("Laporan Keuangan Harian")
-t1, t2, t3 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan"])
+if "pesan" in S:
+    st.success(S.pop("pesan"))
+t1, t2, t3, t4 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan", "Asisten"])
 
 # ---------- tab 1: input foto ----------
 with t1:
@@ -159,6 +161,44 @@ with t2:
         else:
             st.info("Pilih tanggal awal dan tanggal akhir.")
 
+    with st.expander("Produk yang belum dikenal (cek salah tulis atau beda singkatan)"):
+        belum = core.nama_belum_dikenal(df, S.varian)
+        if not belum:
+            st.caption("Semua nama produk sudah ada di tabel singkatan.")
+        else:
+            st.caption("Kalau dua nama sebenarnya produk yang sama (misalnya CP dan CHP), jadikan salah satunya alias supaya tidak terpisah di Excel.")
+        nama_v = [v["nama"] for v in S.varian]
+        for i, (nm, n, lap) in enumerate(belum[:15]):
+            k1, k2, k3 = st.columns([2, 3, 2])
+            k1.write(f"**{nm}** ({n} baris, {lap})")
+            tujuan = k2.selectbox("Sama dengan", ["(biarkan)"] + nama_v, key=f"al{i}_{S.ver}",
+                                  label_visibility="collapsed")
+            if k3.button("Jadikan alias", key=f"alb{i}_{S.ver}", disabled=tujuan == "(biarkan)"):
+                S.df, S.varian, jml = core.ubah_alias(S.df, S.varian, nm, tujuan)
+                S.ver += 1
+                simpan()
+                S.pesan = f"{nm} sekarang dibaca sebagai {tujuan} ({jml} baris diperbarui)."
+                st.rerun()
+
+    with st.expander("Hapus data per tanggal"):
+        if len(df):
+            h1, h2 = st.columns(2)
+            d_dari = h1.date_input("Dari tanggal", value=df["tgl"].min(), key=f"hd{S.ver}")
+            d_sampai = h2.date_input("Sampai tanggal", value=df["tgl"].max(), key=f"hs{S.ver}")
+            pilih_akun = st.multiselect("Akun", akun_nama, default=akun_nama, key=f"ha{S.ver}")
+            ulang = st.checkbox("Foto yang sama boleh dibaca ulang", value=True, key=f"hu{S.ver}")
+            n_hapus = core.hitung_hapus(df, d_dari, d_sampai, pilih_akun)
+            st.write(f"Akan menghapus **{n_hapus} baris**.")
+            yakin = st.checkbox("Saya yakin", key=f"hy{S.ver}")
+            if st.button("Hapus data tanggal ini", disabled=not (yakin and n_hapus), key=f"hb{S.ver}"):
+                S.df, S.hashes, n = core.hapus_tanggal(S.df, S.hashes, d_dari, d_sampai, pilih_akun, ulang)
+                S.ver += 1
+                simpan()
+                S.pesan = f"{n} baris dihapus."
+                st.rerun()
+        else:
+            st.caption("Belum ada data.")
+
     with st.expander("Kembalikan baris ke hasil bacaan awal"):
         ocr_idx = [i for i, r in df.iterrows() if r["status"] == "Diedit manual"]
         if ocr_idx:
@@ -228,3 +268,53 @@ with t3:
             st.rerun()
         except Exception:
             st.error("File cadangan tidak valid.")
+
+# ---------- tab 4: asisten ----------
+with t4:
+    st.write("Tulis perintah biasa. Asisten mengusulkan perubahan, dan baru dijalankan setelah Anda setuju.")
+    st.caption("Contoh: “CHP itu sama dengan CHIFFON PANDAN”, “pindahkan Bolen ke UMKM”, "
+               "“hapus data tanggal 5 sampai 6 Desember”, “nama produk mana yang belum dikenal?”")
+    S.setdefault("chat", [])
+    S.setdefault("usulan", [])
+    for m in S.chat[-30:]:
+        with st.chat_message(m["role"]):
+            st.write(m["teks"])
+    if S.usulan:
+        with st.chat_message("assistant"):
+            st.write("**Usulan perubahan (belum dijalankan):**")
+            for u in S.usulan:
+                st.write(("✅ " if u["ok"] else "⚠️ ") + u["teks"])
+        t_ok = [u for u in S.usulan if u["ok"]]
+        b1, b2 = st.columns(2)
+        if b1.button("Terapkan", type="primary", disabled=not t_ok, key="ap_ok"):
+            for u in t_ok:
+                S.df, S.varian, S.hashes, _ = core.terapkan_aksi(S.df, S.varian, S.hashes, u["aksi"])
+            S.chat.append({"role": "assistant", "teks": f"Sudah diterapkan: {len(t_ok)} perubahan."})
+            S.usulan = []
+            S.ver += 1
+            simpan()
+            st.rerun()
+        if b2.button("Batal", key="ap_no"):
+            S.usulan = []
+            S.chat.append({"role": "assistant", "teks": "Usulan dibatalkan."})
+            st.rerun()
+    perintah = st.chat_input("Tulis perintah untuk asisten")
+    if perintah:
+        S.chat.append({"role": "user", "teks": perintah})
+        S.usulan = []
+        if not kunci:
+            S.chat.append({"role": "assistant", "teks": "Isi kunci API Gemini dulu (sidebar kiri)."})
+        else:
+            try:
+                from google import genai
+                it = genai.Client(api_key=kunci).interactions.create(
+                    model=model,
+                    input=core.prompt_asisten(perintah, S.df, S.varian, akun_nama, hari_ini()))
+                d = core.dict_dari_interaction(it)
+                if not d:
+                    raise ValueError("Balasan asisten tidak terbaca")
+                S.usulan = core.validasi_aksi(d.get("aksi") or [], S.df, S.varian)
+                S.chat.append({"role": "assistant", "teks": str(d.get("jawaban") or "Berikut usulan saya.")})
+            except Exception as e:
+                S.chat.append({"role": "assistant", "teks": f"Asisten gagal dihubungi: {type(e).__name__}: {str(e)[:200]}"})
+        st.rerun()
