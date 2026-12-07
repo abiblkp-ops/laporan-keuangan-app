@@ -243,7 +243,7 @@ with st.sidebar:
     st.divider()
     st.header("Asisten AI")
     st.caption("Contoh: “CHX sama dengan CP”, “pindahkan Bolen ke UMKM”, "
-               "atau paste pesan “stok baru ...”. Perubahan baru dijalankan setelah Anda setuju.")
+               "“reset stok mangli”, atau paste pesan “stok baru ...”.")
 
     for m in S.chat[-8:]:
         with st.chat_message(m["role"]):
@@ -285,7 +285,7 @@ with st.sidebar:
         S.chat.append({"role": "user", "teks": teks_p})
         S.usulan = []
         if teks_p.lower().startswith("stok baru") and core.parse_stok_teks(teks_p, S.varian, akun_nama[0], hari_ini()):
-            S.usulan = core.validasi_aksi([{"aksi": "catat_stok", "teks": teks_p}], S.df, S.varian)
+            S.usulan = core.validasi_aksi([{"aksi": "catat_stok", "teks": teks_p}], S.df, S.varian, df_stok=S.df_stok)
             S.chat.append({"role": "assistant", "teks": "Pesan stok baru terbaca. Silakan klik Terapkan untuk menyimpan ke Stok Masuk."})
         elif not kunci:
             S.chat.append({"role": "assistant", "teks": "Isi kunci API Gemini dulu (sidebar kiri)."})
@@ -295,12 +295,12 @@ with st.sidebar:
                 with genai.Client(api_key=kunci) as client:
                     it = client.interactions.create(
                         model=model,
-                        input=core.prompt_asisten(teks_p, S.df, S.varian, akun_nama, hari_ini()),
+                        input=core.prompt_asisten(teks_p, S.df, S.varian, akun_nama, hari_ini(), df_stok=S.df_stok),
                     )
                 d = core.dict_dari_interaction(it)
                 if not d:
                     raise ValueError("Balasan asisten tidak terbaca")
-                S.usulan = core.validasi_aksi(d.get("aksi") or [], S.df, S.varian)
+                S.usulan = core.validasi_aksi(d.get("aksi") or [], S.df, S.varian, df_stok=S.df_stok)
                 S.chat.append({"role": "assistant", "teks": str(d.get("jawaban") or "Berikut usulan saya.")})
             except Exception as e:
                 S.chat.append({"role": "assistant", "teks": f"Asisten gagal dihubungi: {type(e).__name__}: {str(e)[:200]}"})
@@ -524,10 +524,12 @@ with t2:
             df_stok_filtered = df_stok_tampil.copy()
             if lokasi_pilih != "Semua Lokasi":
                 df_stok_filtered = df_stok_filtered[df_stok_filtered["akun"] == lokasi_pilih]
+
+            d_awal_s, d_akhir_s = None, None
             if mode_tgl_stok == "Rentang Tanggal" and isinstance(rentang_stok, tuple) and len(rentang_stok) == 2:
-                d_awal, d_akhir = rentang_stok
+                d_awal_s, d_akhir_s = rentang_stok
                 df_stok_filtered = df_stok_filtered[
-                    (df_stok_filtered["tgl"] >= d_awal) & (df_stok_filtered["tgl"] <= d_akhir)
+                    (df_stok_filtered["tgl"] >= d_awal_s) & (df_stok_filtered["tgl"] <= d_akhir_s)
                 ]
 
             df_stok_filtered = df_stok_filtered.reset_index(drop=True)
@@ -547,6 +549,44 @@ with t2:
                     "sumber": "Sumber",
                 },
             )
+
+            st.markdown("**Reset / Hapus Stok Masuk**")
+            cakupan_reset_stok = st.radio(
+                "Pilih data stok yang ingin dihapus",
+                [
+                    "Sesuai filter saat ini",
+                    "Semua data stok masuk",
+                ],
+                horizontal=True,
+                key=f"stok_rst_mode_{S.ver}",
+            )
+            if cakupan_reset_stok == "Sesuai filter saat ini":
+                lok_target = None if lokasi_pilih == "Semua Lokasi" else [lokasi_pilih]
+                dari_target = d_awal_s
+                sampai_target = d_akhir_s
+            else:
+                lok_target = None
+                dari_target = None
+                sampai_target = None
+
+            _, n_hapus_stok = core.hapus_stok(S.df_stok, dari=dari_target, sampai=sampai_target, lokasi=lok_target)
+            yakin_stok = st.checkbox(
+                f"Saya yakin ingin menghapus **{n_hapus_stok} baris** stok masuk",
+                key=f"stok_rst_yakin_{S.ver}",
+            )
+            if st.button(
+                "Reset / Hapus stok masuk",
+                type="secondary",
+                disabled=not (yakin_stok and n_hapus_stok > 0),
+                key=f"stok_rst_btn_{S.ver}",
+            ):
+                S.df_stok, terhapus_stok = core.hapus_stok(
+                    S.df_stok, dari=dari_target, sampai=sampai_target, lokasi=lok_target
+                )
+                S.ver += 1
+                simpan()
+                S.pesan = f"{terhapus_stok} baris stok masuk berhasil dihapus."
+                st.rerun()
         else:
             st.caption("Belum ada data stok masuk tercatat.")
 
@@ -659,4 +699,3 @@ with t3:
             st.rerun()
         except Exception:
             st.error("File cadangan tidak valid.")
-            
