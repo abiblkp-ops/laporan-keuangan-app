@@ -324,11 +324,3 @@ with t3:
             st.rerun()
         except Exception:
             st.error("File cadangan tidak valid.")
-```[cite: 2, 3]
-
-### Ringkasan perubahan
-* **Lokasi Asisten AI:** Dipindahkan dari *floating panel* kanan bawah ke dalam `with st.sidebar:` tepat di bawah bagian **Pengaturan AI**[cite: 3].
-* **Pembersihan UI:** CSS `.st-key-chat_fab` / `.st-key-chat_panel` serta tombol buka/tutup pop-up dihapus karena panel chat langsung tampil rapi di sidebar kiri[cite: 3].
-* **Logika tetap sama:** Riwayat chat (`S.chat`), daftar usulan (`S.usulan`), validasi (`core.validasi_aksi`), dan penerapan (`core.terapkan_aksi`) tetap berfungsi seperti semula[cite: 2, 3].
-
-Apakah Anda ingin bagian **Asisten AI** di sidebar tersebut dibungkus dalam `st.expander` (agar bisa dilipat saat tidak dipakai) atau tetap terbuka langsung seperti di atas?
