@@ -138,7 +138,7 @@ button[data-baseweb="tab"] {
 button[data-baseweb="tab"][aria-selected="true"] {
     color: var(--pahlawan-hijau) !important;
 }
-[data-baseweb="tab-highlight"] {
+[data-testid="stTabHighlight"] {
     background-color: var(--pahlawan-hijau) !important;
 }
 
@@ -202,18 +202,32 @@ if sandi and st.session_state.get("ok") is not True:
 # ---------- state ----------
 if "init" not in st.session_state:
     s = core.muat(DATA_FILE)
-    st.session_state.update(df=s["df"], akun=s["akun"], varian=s["varian"],
-                            hashes=s["hashes"], ver=0, init=True)
+    st.session_state.update(
+        df=s["df"],
+        df_stok=s.get("stok", core.kosong_stok()),
+        akun=s["akun"],
+        varian=s["varian"],
+        hashes=s["hashes"],
+        ver=0,
+        init=True,
+    )
 
 
 def simpan():
-    core.simpan(DATA_FILE, st.session_state.df, st.session_state.akun,
-                st.session_state.varian, st.session_state.hashes)
+    core.simpan(
+        DATA_FILE,
+        st.session_state.df,
+        st.session_state.akun,
+        st.session_state.varian,
+        st.session_state.hashes,
+        df_stok=st.session_state.df_stok,
+    )
 
 
 S = st.session_state
 S.setdefault("chat", [])
 S.setdefault("usulan", [])
+S.setdefault("df_stok", core.kosong_stok())
 akun_nama = [a["nama"] for a in S.akun] or ["-"]
 
 # ---------- sidebar (pengaturan ai + asisten ai) ----------
@@ -229,7 +243,7 @@ with st.sidebar:
     st.divider()
     st.header("Asisten AI")
     st.caption("Contoh: “CHX sama dengan CP”, “pindahkan Bolen ke UMKM”, "
-               "“hapus data tanggal 5 sampai 6 Desember”. Perubahan baru dijalankan setelah Anda setuju.")
+               "atau paste pesan “stok baru ...”. Perubahan baru dijalankan setelah Anda setuju.")
 
     for m in S.chat[-8:]:
         with st.chat_message(m["role"]):
@@ -244,7 +258,9 @@ with st.sidebar:
         b1, b2 = st.columns(2)
         if b1.button("Terapkan", type="primary", disabled=not t_ok, key="ap_ok"):
             for u in t_ok:
-                S.df, S.varian, S.hashes, _ = core.terapkan_aksi(S.df, S.varian, S.hashes, u["aksi"])
+                S.df, S.varian, S.hashes, _, S.df_stok = core.terapkan_aksi(
+                    S.df, S.varian, S.hashes, u["aksi"], df_stok=S.df_stok
+                )
             S.chat.append({"role": "assistant", "teks": f"Sudah diterapkan: {len(t_ok)} perubahan."})
             S.usulan = []
             S.ver += 1
@@ -256,14 +272,22 @@ with st.sidebar:
             st.rerun()
 
     with st.form("chat_form", clear_on_submit=True):
-        perintah = st.text_input("Perintah", placeholder="Tulis perintah untuk asisten...",
-                                 label_visibility="collapsed")
+        perintah = st.text_area(
+            "Perintah",
+            placeholder="Tulis perintah atau paste pesan stok baru...",
+            height=76,
+            label_visibility="collapsed",
+        )
         kirim = st.form_submit_button("Kirim")
 
     if kirim and perintah.strip():
-        S.chat.append({"role": "user", "teks": perintah.strip()})
+        teks_p = perintah.strip()
+        S.chat.append({"role": "user", "teks": teks_p})
         S.usulan = []
-        if not kunci:
+        if teks_p.lower().startswith("stok baru") and core.parse_stok_teks(teks_p, S.varian, akun_nama[0], hari_ini()):
+            S.usulan = core.validasi_aksi([{"aksi": "catat_stok", "teks": teks_p}], S.df, S.varian)
+            S.chat.append({"role": "assistant", "teks": "Pesan stok baru terbaca. Silakan klik Terapkan untuk menyimpan ke Stok Masuk."})
+        elif not kunci:
             S.chat.append({"role": "assistant", "teks": "Isi kunci API Gemini dulu (sidebar kiri)."})
         else:
             try:
@@ -271,7 +295,7 @@ with st.sidebar:
                 with genai.Client(api_key=kunci) as client:
                     it = client.interactions.create(
                         model=model,
-                        input=core.prompt_asisten(perintah.strip(), S.df, S.varian, akun_nama, hari_ini()),
+                        input=core.prompt_asisten(teks_p, S.df, S.varian, akun_nama, hari_ini()),
                     )
                 d = core.dict_dari_interaction(it)
                 if not d:
@@ -450,6 +474,43 @@ with t2:
         else:
             st.info("Pilih tanggal awal dan tanggal akhir.")
 
+    with st.expander("Stok masuk (dari pesan 'stok baru ...' / Telegram)"):
+        st.caption("Catatan stok baru disimpan terpisah dari transaksi penjualan agar tidak masuk ke pendapatan atau ekspor Excel jualan.")
+        teks_stok_inp = st.text_area(
+            "Tempel teks stok baru",
+            placeholder="stok baru mangli 7 desember\nori 15\ncp 10\n...",
+            height=130,
+            key=f"stok_txt_{S.ver}",
+        )
+        if st.button("Simpan stok masuk", key=f"stok_btn_{S.ver}", disabled=not teks_stok_inp.strip()):
+            rows_stok = core.parse_stok_teks(teks_stok_inp, S.varian, akun_nama[0], hari_ini(), sumber="Telegram/Teks")
+            if rows_stok:
+                S.df_stok = pd.concat([S.df_stok, pd.DataFrame(rows_stok)], ignore_index=True)
+                S.ver += 1
+                simpan()
+                S.pesan = f"{len(rows_stok)} item stok masuk berhasil dicatat."
+                st.rerun()
+            else:
+                st.warning("Tidak ada item & qty stok yang terbaca dari teks tersebut.")
+
+        df_stok_tampil = core.lengkapi_stok(S.df_stok, S.varian, akun_nama[0], hari_ini())
+        if len(df_stok_tampil):
+            st.dataframe(
+                df_stok_tampil,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "tgl": st.column_config.DateColumn("Tanggal", format="DD/MM/YYYY"),
+                    "akun": "Lokasi / Akun",
+                    "produk": "Produk",
+                    "qty": "Qty Stok",
+                    "laporan": "Laporan",
+                    "sumber": "Sumber",
+                },
+            )
+        else:
+            st.caption("Belum ada data stok masuk tercatat.")
+
     with st.expander("Produk yang belum dikenal (cek salah tulis atau beda singkatan)"):
         belum = core.nama_belum_dikenal(df_lengkap, S.varian)
         if not belum:
@@ -545,13 +606,15 @@ with t3:
 
     st.subheader("Cadangan data")
     st.caption("Server gratis bisa menghapus data saat aplikasi di-restart atau lama tidak dipakai. Unduh cadangan secara berkala.")
-    cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes), ensure_ascii=False)
+    cad = json.dumps(core.ke_dict(S.df, S.akun, S.varian, S.hashes, df_stok=S.df_stok), ensure_ascii=False)
     st.download_button("Unduh cadangan (.json)", cad, "cadangan-laporan.json", "application/json")
     up = st.file_uploader("Pulihkan dari cadangan", type=["json"], key="rs")
     if up is not None and st.button("Ganti semua data dengan cadangan ini"):
         try:
             s = core.dari_dict(json.loads(up.getvalue().decode("utf-8")))
-            S.df, S.akun, S.varian, S.hashes = s["df"], s["akun"], s["varian"], s["hashes"]
+            S.df = s["df"]
+            S.df_stok = s.get("stok", core.kosong_stok())
+            S.akun, S.varian, S.hashes = s["akun"], s["varian"], s["hashes"]
             S.ver += 1
             simpan()
             st.rerun()
