@@ -11,6 +11,11 @@ import core
 st.set_page_config(page_title="Laporan Keuangan Harian", layout="wide")
 DATA_FILE = "data.json"
 
+NAMA_BULAN = [
+    "", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+]
+
 
 def secret(nama, default=""):
     try:
@@ -26,6 +31,162 @@ def hari_ini():
     except Exception:
         return datetime.utcnow().date()
 
+
+def fmt_rp(nilai):
+    return f"Rp {int(nilai):,}".replace(",", ".")
+
+
+def label_bulan(ym_str):
+    try:
+        thn, bln = ym_str.split("-")
+        return f"{NAMA_BULAN[int(bln)]} {thn}"
+    except Exception:
+        return str(ym_str)
+
+
+# ---------- tema warna logo pahlawan & kartu ringkasan ----------
+st.markdown("""<style>
+:root {
+    --pahlawan-hijau: #157A40;
+    --pahlawan-hijau-gelap: #0E582E;
+    --pahlawan-hijau-terang: #1F8E4D;
+    --pahlawan-emas: #F2A91D;
+    --pahlawan-cokelat: #4E3018;
+    --pahlawan-krem: #FAF7F2;
+    --pahlawan-panel: #F3EEE4;
+    --pahlawan-border: #DFD5C5;
+}
+
+.stApp {
+    background-color: var(--pahlawan-krem);
+    color: var(--pahlawan-cokelat);
+}
+
+[data-testid="stSidebar"] {
+    background-color: var(--pahlawan-panel);
+    border-right: 1px solid var(--pahlawan-border);
+}
+
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,
+.stApp h1, .stApp h2, .stApp h3 {
+    color: var(--pahlawan-cokelat);
+}
+
+/* Kartu ringkasan pendapatan */
+.sapaan-judul {
+    font-size: 2rem;
+    font-weight: 800;
+    color: var(--pahlawan-cokelat);
+    line-height: 1.2;
+    margin-bottom: 0.25rem;
+}
+.sapaan-sub {
+    font-size: 0.95rem;
+    color: #6E5239;
+    margin-bottom: 1rem;
+}
+.kartu-total {
+    background: linear-gradient(135deg, var(--pahlawan-hijau) 0%, var(--pahlawan-hijau-gelap) 100%);
+    color: #FFFFFF;
+    border-radius: 16px;
+    padding: 20px 24px;
+    border: 1px solid var(--pahlawan-hijau-gelap);
+    box-shadow: 0 6px 18px rgba(21, 122, 64, 0.16);
+    margin-bottom: 12px;
+}
+.kartu-total-label {
+    font-size: 0.9rem;
+    opacity: 0.9;
+    margin-bottom: 6px;
+}
+.kartu-total-nilai {
+    font-size: 2.15rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+}
+.kartu-total-ket {
+    font-size: 0.85rem;
+    opacity: 0.85;
+}
+.kartu-mini {
+    background-color: #FFFFFF;
+    border: 1px solid var(--pahlawan-border);
+    border-left: 5px solid var(--pahlawan-emas);
+    border-radius: 12px;
+    padding: 14px 18px;
+    box-shadow: 0 2px 8px rgba(78, 48, 24, 0.05);
+}
+.kartu-mini-label {
+    font-size: 0.85rem;
+    color: #6E5239;
+    margin-bottom: 4px;
+}
+.kartu-mini-nilai {
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: var(--pahlawan-cokelat);
+}
+
+/* Tab aktif & underline */
+button[data-baseweb="tab"] {
+    color: var(--pahlawan-cokelat) !important;
+    font-weight: 600;
+}
+button[data-baseweb="tab"][aria-selected="true"] {
+    color: var(--pahlawan-hijau) !important;
+}
+[data-baseweb="tab-highlight"] {
+    background-color: var(--pahlawan-hijau) !important;
+}
+
+/* Tombol primary (hijau pahlawan) */
+.stButton > button[kind="primary"],
+.stFormSubmitButton > button[kind="primary"] {
+    background-color: var(--pahlawan-hijau);
+    color: #FFFFFF;
+    border: 1px solid var(--pahlawan-hijau);
+}
+.stButton > button[kind="primary"]:hover,
+.stFormSubmitButton > button[kind="primary"]:hover {
+    background-color: var(--pahlawan-hijau-terang);
+    border-color: var(--pahlawan-hijau-terang);
+    color: #FFFFFF;
+}
+
+/* Tombol secondary / umum */
+.stButton > button:not([kind="primary"]),
+.stFormSubmitButton > button:not([kind="primary"]),
+[data-testid="stDownloadButton"] > button {
+    background-color: #FFFFFF;
+    color: var(--pahlawan-cokelat);
+    border: 1px solid var(--pahlawan-border);
+}
+.stButton > button:not([kind="primary"]):hover,
+.stFormSubmitButton > button:not([kind="primary"]):hover,
+[data-testid="stDownloadButton"] > button:hover {
+    border-color: var(--pahlawan-emas);
+    background-color: #FFF8EB;
+    color: var(--pahlawan-cokelat);
+}
+
+/* Progress bar & expander */
+[data-testid="stProgress"] > div > div > div {
+    background-color: var(--pahlawan-hijau);
+}
+[data-testid="stExpander"] {
+    background-color: #FFFFFF;
+    border: 1px solid var(--pahlawan-border);
+    border-radius: 8px;
+}
+[data-testid="stChatMessage"] {
+    background-color: #FFFFFF;
+    border: 1px solid var(--pahlawan-border);
+    border-radius: 10px;
+}
+</style>""", unsafe_allow_html=True)
 
 # ---------- kata sandi opsional ----------
 sandi = secret("APP_PASSWORD")
@@ -119,7 +280,70 @@ with st.sidebar:
                 S.chat.append({"role": "assistant", "teks": f"Asisten gagal dihubungi: {type(e).__name__}: {str(e)[:200]}"})
         st.rerun()
 
-st.title("Laporan Keuangan Harian")
+# ---------- header, filter bulan & kartu pendapatan ----------
+df_lengkap = core.lengkapi(S.df, S.varian, akun_nama[0], hari_ini())
+
+tgl_dt = pd.to_datetime(df_lengkap["tgl"], errors="coerce") if len(df_lengkap) else pd.Series(dtype="datetime64[ns]")
+bulan_tersedia = sorted({d.strftime("%Y-%m") for d in tgl_dt.dropna()}) if len(tgl_dt) else []
+opsi_bulan = ["Semua Bulan"] + bulan_tersedia
+
+st.markdown('<div class="sapaan-judul">Halo, Abib (Mitra Sela Store dan Putra Raya)</div>', unsafe_allow_html=True)
+
+f_col1, f_col2 = st.columns([3, 1.4])
+with f_col1:
+    st.markdown('<div class="sapaan-sub">Catat pemasukan dan rekap laporan keuangan harian dengan mudah.</div>',
+                unsafe_allow_html=True)
+with f_col2:
+    bulan_pilih = st.selectbox(
+        "Filter bulan",
+        options=opsi_bulan,
+        format_func=lambda x: "Semua Bulan" if x == "Semua Bulan" else label_bulan(x),
+        key="filter_bulan",
+    )
+
+if bulan_pilih != "Semua Bulan" and len(df_lengkap):
+    mask_bulan = tgl_dt.dt.strftime("%Y-%m") == bulan_pilih
+    df_aktif = df_lengkap[mask_bulan].reset_index(drop=True)
+    ket_periode = f"Periode {label_bulan(bulan_pilih)} ({len(df_aktif)} baris)"
+else:
+    df_aktif = df_lengkap
+    ket_periode = f"Semua bulan tercatat ({len(df_aktif)} baris)"
+
+if len(df_aktif):
+    subtotal_series = df_aktif["qty"] * df_aktif["harga"]
+    pendapatan_kue = int(subtotal_series[df_aktif["laporan"] == "Kue"].sum())
+    pendapatan_umkm = int(subtotal_series[df_aktif["laporan"] == "UMKM"].sum())
+    pendapatan_total = int(subtotal_series.sum())
+else:
+    pendapatan_kue = 0
+    pendapatan_umkm = 0
+    pendapatan_total = 0
+
+st.markdown(f"""
+<div class="kartu-total">
+    <div class="kartu-total-label">Pendapatan Total</div>
+    <div class="kartu-total-nilai">{fmt_rp(pendapatan_total)}</div>
+    <div class="kartu-total-ket">{ket_periode}</div>
+</div>
+""", unsafe_allow_html=True)
+
+rk1, rk2 = st.columns(2)
+with rk1:
+    st.markdown(f"""
+    <div class="kartu-mini">
+        <div class="kartu-mini-label">Pendapatan Kue</div>
+        <div class="kartu-mini-nilai">{fmt_rp(pendapatan_kue)}</div>
+    </div>
+    """, unsafe_allow_html=True)
+with rk2:
+    st.markdown(f"""
+    <div class="kartu-mini">
+        <div class="kartu-mini-label">Pendapatan UMKM</div>
+        <div class="kartu-mini-nilai">{fmt_rp(pendapatan_umkm)}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+st.write("")
 if "pesan" in S:
     st.success(S.pop("pesan"))
 t1, t2, t3 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan"])
@@ -170,11 +394,13 @@ with t1:
 
 # ---------- tab 2: transaksi ----------
 with t2:
-    df = core.lengkapi(S.df, S.varian, akun_nama[0], hari_ini())
+    df = df_aktif
+    if bulan_pilih != "Semua Bulan":
+        st.info(f"Menampilkan data bulan **{label_bulan(bulan_pilih)}**. Pilih **Semua Bulan** di filter atas untuk melihat seluruh bulan.")
     st.caption("Semua kolom bisa diedit. Tambah baris di bagian bawah tabel, hapus dengan memilih baris lalu tekan Delete. "
                "Kolom Cek menandai harga yang berbeda dari tabel harga.")
     editor = st.data_editor(
-        df, key=f"ed{S.ver}", num_rows="dynamic", width="stretch", hide_index=True,
+        df, key=f"ed{S.ver}_{bulan_pilih}", num_rows="dynamic", width="stretch", hide_index=True,
         column_order=["status", "tgl", "akun", "produk", "qty", "harga", "laporan", "cek"],
         disabled=["status", "cek"],
         column_config={
@@ -188,23 +414,28 @@ with t2:
             "cek": "Cek",
         },
     )
-    hasil = core.lengkapi(editor, S.varian, akun_nama[0], hari_ini())
+    hasil_tampil = core.lengkapi(editor, S.varian, akun_nama[0], hari_ini())
     kolom_cmp = core.KOLOM
-    if not hasil[kolom_cmp].reset_index(drop=True).equals(df[kolom_cmp].reset_index(drop=True)):
-        S.df = hasil
+    if not hasil_tampil[kolom_cmp].reset_index(drop=True).equals(df[kolom_cmp].reset_index(drop=True)):
+        if bulan_pilih != "Semua Bulan" and len(df_lengkap):
+            mask_lain = pd.to_datetime(df_lengkap["tgl"], errors="coerce").dt.strftime("%Y-%m") != bulan_pilih
+            S.df = pd.concat([df_lengkap[mask_lain], hasil_tampil], ignore_index=True)
+        else:
+            S.df = hasil_tampil
         S.ver += 1
         simpan()
         st.rerun()
 
     if len(df):
         tot = int((df["qty"] * df["harga"]).sum())
-        st.write(f"**Total semua baris:** {int(df['qty'].sum())} item, Rp{tot:,}".replace(",", "."))
+        st.write(f"**Total semua baris:** {int(df['qty'].sum())} item, {fmt_rp(tot)}")
         salah = df[df["cek"] != ""]
         if len(salah):
             st.warning(f"{len(salah)} baris punya harga yang berbeda dari tabel harga. Periksa kolom Cek.")
 
         st.subheader("Ekspor Excel")
-        rentang = st.date_input("Rentang tanggal", value=(df["tgl"].min(), df["tgl"].max()))
+        rentang = st.date_input("Rentang tanggal", value=(df["tgl"].min(), df["tgl"].max()),
+                                key=f"exp_{bulan_pilih}_{S.ver}")
         if isinstance(rentang, tuple) and len(rentang) == 2:
             dfx = df[(df["tgl"] >= rentang[0]) & (df["tgl"] <= rentang[1])]
             e1, e2 = st.columns(2)
@@ -218,7 +449,7 @@ with t2:
             st.info("Pilih tanggal awal dan tanggal akhir.")
 
     with st.expander("Produk yang belum dikenal (cek salah tulis atau beda singkatan)"):
-        belum = core.nama_belum_dikenal(df, S.varian)
+        belum = core.nama_belum_dikenal(df_lengkap, S.varian)
         if not belum:
             st.caption("Semua nama produk sudah ada di tabel singkatan.")
         else:
@@ -237,13 +468,13 @@ with t2:
                 st.rerun()
 
     with st.expander("Hapus data per tanggal"):
-        if len(df):
+        if len(df_lengkap):
             h1, h2 = st.columns(2)
-            d_dari = h1.date_input("Dari tanggal", value=df["tgl"].min(), key=f"hd{S.ver}")
-            d_sampai = h2.date_input("Sampai tanggal", value=df["tgl"].max(), key=f"hs{S.ver}")
+            d_dari = h1.date_input("Dari tanggal", value=df_lengkap["tgl"].min(), key=f"hd{S.ver}")
+            d_sampai = h2.date_input("Sampai tanggal", value=df_lengkap["tgl"].max(), key=f"hs{S.ver}")
             pilih_akun = st.multiselect("Akun", akun_nama, default=akun_nama, key=f"ha{S.ver}")
             ulang = st.checkbox("Foto yang sama boleh dibaca ulang", value=True, key=f"hu{S.ver}")
-            n_hapus = core.hitung_hapus(df, d_dari, d_sampai, pilih_akun)
+            n_hapus = core.hitung_hapus(df_lengkap, d_dari, d_sampai, pilih_akun)
             st.write(f"Akan menghapus **{n_hapus} baris**.")
             yakin = st.checkbox("Saya yakin", key=f"hy{S.ver}")
             if st.button("Hapus data tanggal ini", disabled=not (yakin and n_hapus), key=f"hb{S.ver}"):
@@ -256,12 +487,12 @@ with t2:
             st.caption("Belum ada data.")
 
     with st.expander("Kembalikan baris ke hasil bacaan awal"):
-        ocr_idx = [i for i, r in df.iterrows() if r["status"] == "Diedit manual"]
+        ocr_idx = [i for i, r in df_lengkap.iterrows() if r["status"] == "Diedit manual"]
         if ocr_idx:
             pilih = st.selectbox("Baris yang diedit", ocr_idx,
-                                 format_func=lambda i: f"#{i + 1} {df.loc[i, 'produk']} ({df.loc[i, 'tgl']})")
+                                 format_func=lambda i: f"#{i + 1} {df_lengkap.loc[i, 'produk']} ({df_lengkap.loc[i, 'tgl']})")
             if st.button("Kembalikan baris ini"):
-                S.df = core.kembalikan(df, pilih)
+                S.df = core.kembalikan(df_lengkap, pilih)
                 S.ver += 1
                 simpan()
                 st.rerun()
