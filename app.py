@@ -268,9 +268,11 @@ with st.sidebar:
         else:
             try:
                 from google import genai
-                it = genai.Client(api_key=kunci).interactions.create(
-                    model=model,
-                    input=core.prompt_asisten(perintah.strip(), S.df, S.varian, akun_nama, hari_ini()))
+                with genai.Client(api_key=kunci) as client:
+                    it = client.interactions.create(
+                        model=model,
+                        input=core.prompt_asisten(perintah.strip(), S.df, S.varian, akun_nama, hari_ini()),
+                    )
                 d = core.dict_dari_interaction(it)
                 if not d:
                     raise ValueError("Balasan asisten tidak terbaca")
@@ -362,28 +364,28 @@ with t1:
             st.error("Isi kunci API Gemini dulu (sidebar kiri).")
         else:
             from google import genai
-            client = genai.Client(api_key=kunci)
             jenis = {"Laporan Kue": "Kue", "Laporan UMKM": "UMKM"}.get(jenis_p)
             baru, dup, gagal, galat = [], 0, 0, ""
             bar = st.progress(0.0)
-            for n, f in enumerate(files):
-                raw = f.getvalue()
-                h = hashlib.sha1(raw).hexdigest()
-                if h in S.hashes:
-                    dup += 1
-                    continue
-                try:
-                    it = client.interactions.create(model=model, input=core.foto_ke_input(raw))
-                    rows = core.baris_dari_items(core.items_dari_interaction(it), akun, jenis,
-                                                 tgl_b, S.varian, h)
-                    if not rows:
-                        raise ValueError("Tidak ada baris produk yang terbaca")
-                    baru += rows
-                    S.hashes.add(h)
-                except Exception as e:
-                    gagal += 1
-                    galat = f"{type(e).__name__}: {str(e)[:300]}"
-                bar.progress((n + 1) / len(files))
+            with genai.Client(api_key=kunci) as client:
+                for n, f in enumerate(files):
+                    raw = f.getvalue()
+                    h = hashlib.sha1(raw).hexdigest()
+                    if h in S.hashes:
+                        dup += 1
+                        continue
+                    try:
+                        it = client.interactions.create(model=model, input=core.foto_ke_input(raw))
+                        rows = core.baris_dari_items(core.items_dari_interaction(it), akun, jenis,
+                                                     tgl_b, S.varian, h)
+                        if not rows:
+                            raise ValueError("Tidak ada baris produk yang terbaca")
+                        baru += rows
+                        S.hashes.add(h)
+                    except Exception as e:
+                        gagal += 1
+                        galat = f"{type(e).__name__}: {str(e)[:300]}"
+                    bar.progress((n + 1) / len(files))
             if baru:
                 S.df = pd.concat([S.df, pd.DataFrame(baru)], ignore_index=True)
                 S.ver += 1
