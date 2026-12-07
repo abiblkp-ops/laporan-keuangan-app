@@ -66,7 +66,7 @@ with st.sidebar:
 st.title("Laporan Keuangan Harian")
 if "pesan" in S:
     st.success(S.pop("pesan"))
-t1, t2, t3, t4 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan", "Asisten"])
+t1, t2, t3 = st.tabs(["Input foto", "Transaksi & Ekspor", "Pengaturan & Cadangan"])
 
 # ---------- tab 1: input foto ----------
 with t1:
@@ -269,52 +269,75 @@ with t3:
         except Exception:
             st.error("File cadangan tidak valid.")
 
-# ---------- tab 4: asisten ----------
-with t4:
-    st.write("Tulis perintah biasa. Asisten mengusulkan perubahan, dan baru dijalankan setelah Anda setuju.")
-    st.caption("Contoh: “CHP itu sama dengan CHIFFON PANDAN”, “pindahkan Bolen ke UMKM”, "
-               "“hapus data tanggal 5 sampai 6 Desember”, “nama produk mana yang belum dikenal?”")
-    S.setdefault("chat", [])
-    S.setdefault("usulan", [])
-    for m in S.chat[-30:]:
-        with st.chat_message(m["role"]):
-            st.write(m["teks"])
-    if S.usulan:
-        with st.chat_message("assistant"):
-            st.write("**Usulan perubahan (belum dijalankan):**")
-            for u in S.usulan:
-                st.write(("✅ " if u["ok"] else "⚠️ ") + u["teks"])
-        t_ok = [u for u in S.usulan if u["ok"]]
-        b1, b2 = st.columns(2)
-        if b1.button("Terapkan", type="primary", disabled=not t_ok, key="ap_ok"):
-            for u in t_ok:
-                S.df, S.varian, S.hashes, _ = core.terapkan_aksi(S.df, S.varian, S.hashes, u["aksi"])
-            S.chat.append({"role": "assistant", "teks": f"Sudah diterapkan: {len(t_ok)} perubahan."})
-            S.usulan = []
-            S.ver += 1
-            simpan()
+# ---------- asisten melayang (kanan bawah) ----------
+st.markdown("""<style>
+.st-key-chat_fab{position:fixed;bottom:16px;right:16px;z-index:1000;width:auto !important}
+.st-key-chat_panel{position:fixed;bottom:16px;right:16px;z-index:1000;
+  width:min(380px,calc(100vw - 24px));max-height:78vh;overflow-y:auto;
+  background:var(--secondary-background-color,#f0f2f6);color:var(--text-color,inherit);
+  border:1px solid rgba(128,128,128,.45);border-radius:12px;padding:12px;
+  box-shadow:0 8px 24px rgba(0,0,0,.3)}
+</style>""", unsafe_allow_html=True)
+S.setdefault("chat", [])
+S.setdefault("usulan", [])
+S.setdefault("chat_open", False)
+
+if not S.chat_open:
+    with st.container(key="chat_fab"):
+        if st.button("💬 Asisten", key="chat_buka", type="primary"):
+            S.chat_open = True
             st.rerun()
-        if b2.button("Batal", key="ap_no"):
-            S.usulan = []
-            S.chat.append({"role": "assistant", "teks": "Usulan dibatalkan."})
+else:
+    with st.container(key="chat_panel"):
+        h1, h2 = st.columns([3, 1])
+        h1.markdown("**💬 Asisten**")
+        if h2.button("Tutup", key="chat_tutup"):
+            S.chat_open = False
             st.rerun()
-    perintah = st.chat_input("Tulis perintah untuk asisten")
-    if perintah:
-        S.chat.append({"role": "user", "teks": perintah})
-        S.usulan = []
-        if not kunci:
-            S.chat.append({"role": "assistant", "teks": "Isi kunci API Gemini dulu (sidebar kiri)."})
-        else:
-            try:
-                from google import genai
-                it = genai.Client(api_key=kunci).interactions.create(
-                    model=model,
-                    input=core.prompt_asisten(perintah, S.df, S.varian, akun_nama, hari_ini()))
-                d = core.dict_dari_interaction(it)
-                if not d:
-                    raise ValueError("Balasan asisten tidak terbaca")
-                S.usulan = core.validasi_aksi(d.get("aksi") or [], S.df, S.varian)
-                S.chat.append({"role": "assistant", "teks": str(d.get("jawaban") or "Berikut usulan saya.")})
-            except Exception as e:
-                S.chat.append({"role": "assistant", "teks": f"Asisten gagal dihubungi: {type(e).__name__}: {str(e)[:200]}"})
-        st.rerun()
+        st.caption("Contoh: “CHX sama dengan CP”, “pindahkan Bolen ke UMKM”, "
+                   "“hapus data tanggal 5 sampai 6 Desember”. Perubahan baru dijalankan setelah Anda setuju.")
+        for m in S.chat[-8:]:
+            with st.chat_message(m["role"]):
+                st.write(m["teks"])
+        if S.usulan:
+            with st.chat_message("assistant"):
+                st.write("**Usulan perubahan (belum dijalankan):**")
+                for u in S.usulan:
+                    st.write(("✅ " if u["ok"] else "⚠️ ") + u["teks"])
+            t_ok = [u for u in S.usulan if u["ok"]]
+            b1, b2 = st.columns(2)
+            if b1.button("Terapkan", type="primary", disabled=not t_ok, key="ap_ok"):
+                for u in t_ok:
+                    S.df, S.varian, S.hashes, _ = core.terapkan_aksi(S.df, S.varian, S.hashes, u["aksi"])
+                S.chat.append({"role": "assistant", "teks": f"Sudah diterapkan: {len(t_ok)} perubahan."})
+                S.usulan = []
+                S.ver += 1
+                simpan()
+                st.rerun()
+            if b2.button("Batal", key="ap_no"):
+                S.usulan = []
+                S.chat.append({"role": "assistant", "teks": "Usulan dibatalkan."})
+                st.rerun()
+        with st.form("chat_form", clear_on_submit=True):
+            perintah = st.text_input("Perintah", placeholder="Tulis perintah untuk asisten...",
+                                     label_visibility="collapsed")
+            kirim = st.form_submit_button("Kirim")
+        if kirim and perintah.strip():
+            S.chat.append({"role": "user", "teks": perintah.strip()})
+            S.usulan = []
+            if not kunci:
+                S.chat.append({"role": "assistant", "teks": "Isi kunci API Gemini dulu (sidebar kiri)."})
+            else:
+                try:
+                    from google import genai
+                    it = genai.Client(api_key=kunci).interactions.create(
+                        model=model,
+                        input=core.prompt_asisten(perintah.strip(), S.df, S.varian, akun_nama, hari_ini()))
+                    d = core.dict_dari_interaction(it)
+                    if not d:
+                        raise ValueError("Balasan asisten tidak terbaca")
+                    S.usulan = core.validasi_aksi(d.get("aksi") or [], S.df, S.varian)
+                    S.chat.append({"role": "assistant", "teks": str(d.get("jawaban") or "Berikut usulan saya.")})
+                except Exception as e:
+                    S.chat.append({"role": "assistant", "teks": f"Asisten gagal dihubungi: {type(e).__name__}: {str(e)[:200]}"})
+            st.rerun()
