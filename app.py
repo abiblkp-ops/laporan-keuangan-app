@@ -495,8 +495,47 @@ with t2:
 
         df_stok_tampil = core.lengkapi_stok(S.df_stok, S.varian, akun_nama[0], hari_ini())
         if len(df_stok_tampil):
+            st.markdown("**Filter Stok Masuk**")
+            sf1, sf2, sf3 = st.columns([1.4, 1.3, 1.3])
+
+            opsi_lokasi = ["Semua Lokasi"] + sorted(
+                {str(x).strip().upper() for x in df_stok_tampil["akun"].dropna() if str(x).strip()}
+            )
+            lokasi_pilih = sf1.selectbox("Lokasi / Akun", opsi_lokasi, key=f"stok_lok_{S.ver}")
+
+            tgl_stok_series = pd.to_datetime(df_stok_tampil["tgl"], errors="coerce")
+            tgl_valid = tgl_stok_series.dropna()
+            min_t = tgl_valid.min().date() if len(tgl_valid) else hari_ini()
+            max_t = tgl_valid.max().date() if len(tgl_valid) else hari_ini()
+
+            mode_tgl_stok = sf2.selectbox("Filter tanggal", ["Semua Tanggal", "Rentang Tanggal"], key=f"stok_mode_tgl_{S.ver}")
+            if mode_tgl_stok == "Rentang Tanggal":
+                rentang_stok = sf3.date_input(
+                    "Dari - Sampai",
+                    value=(min_t, max_t),
+                    min_value=min_t,
+                    max_value=max_t,
+                    key=f"stok_tgl_{S.ver}",
+                )
+            else:
+                rentang_stok = None
+                sf3.caption("Menampilkan semua tanggal stok")
+
+            df_stok_filtered = df_stok_tampil.copy()
+            if lokasi_pilih != "Semua Lokasi":
+                df_stok_filtered = df_stok_filtered[df_stok_filtered["akun"] == lokasi_pilih]
+            if mode_tgl_stok == "Rentang Tanggal" and isinstance(rentang_stok, tuple) and len(rentang_stok) == 2:
+                d_awal, d_akhir = rentang_stok
+                df_stok_filtered = df_stok_filtered[
+                    (df_stok_filtered["tgl"] >= d_awal) & (df_stok_filtered["tgl"] <= d_akhir)
+                ]
+
+            df_stok_filtered = df_stok_filtered.reset_index(drop=True)
+            total_qty_stok = int(df_stok_filtered["qty"].sum()) if len(df_stok_filtered) else 0
+            st.caption(f"Menampilkan **{len(df_stok_filtered)} baris** (Total Qty: **{total_qty_stok}**)")
+
             st.dataframe(
-                df_stok_tampil,
+                df_stok_filtered,
                 width="stretch",
                 hide_index=True,
                 column_config={
