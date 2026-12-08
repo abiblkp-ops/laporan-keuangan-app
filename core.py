@@ -1345,6 +1345,9 @@ Akun: {akun}
 Rentang tanggal data: {rentang}
 Data stok masuk sekarang: {stok_ringkas}
 
+Menu harga UMKM yang sudah tersimpan (produk | akun/lokasi | harga asli | harga jual):
+{menu_umkm}
+
 Aksi yang boleh kamu usulkan (hanya ini, nilai persis seperti contoh):
 - {{"aksi":"alias","kode":"CHP","nama_varian":"CHIFFON PANDAN"}}  -> kode/singkatan itu sama dengan varian di tabel (nama_varian harus ada di tabel singkatan)
 - {{"aksi":"pindah_laporan","produk":"BOLEN","laporan":"UMKM"}}  -> laporan hanya "Kue" atau "UMKM"
@@ -1355,6 +1358,10 @@ Aksi yang boleh kamu usulkan (hanya ini, nilai persis seperti contoh):
 
 Aturan:
 - Balas HANYA JSON: {{"jawaban":"teks singkat bahasa Indonesia","aksi":[...]}}
+- Jika pengguna ingin memasukkan/memperbarui daftar harga produk UMKM (contoh "Pia Ae modal 5000 jual 7000"), gunakan aksi "atur_menu_umkm". Buat satu item per kombinasi produk dan akun/lokasi.
+- Jika akun/lokasi tidak disebutkan dan harga berlaku umum, gunakan "SEMUA". Jika cakupan harga tidak jelas, tanyakan dulu.
+- Jangan salah memasukkan menu harga UMKM ke tabel varian Kue. Produk UMKM tidak harus ada di tabel singkatan/varian Kue.
+- Jika pengguna ingin memasukkan produk/varian Kue baru, jangan membuat varian otomatis atau mengubah tabel harga UMKM. Jelaskan bahwa daftar varian Kue dikelola di tabel Varian/Pengaturan dan minta data kode, nama, harga jual, harga asli, serta laporan bila belum jelas. Untuk transaksi Kue yang sudah dikenal, arahkan ke input transaksi/nota sesuai fitur aplikasi.
 - Jika pengguna mengirim pesan "stok baru ...", usulkan aksi "catat_stok" dengan menyertakan teks aslinya pada field "teks".
 - Jika pengguna ingin menghapus/mereset stok baru/stok masuk, usulkan aksi "hapus_stok".
 - Jika pengguna hanya bertanya atau kamu ragu, isi "aksi" dengan [] dan jelaskan atau minta klarifikasi di "jawaban".
@@ -1365,7 +1372,7 @@ Aturan:
 Perintah pengguna: {perintah}"""
 
 
-def prompt_asisten(perintah, df, varian, akun_nama, hari, df_stok=None):
+def prompt_asisten(perintah, df, varian, akun_nama, hari, df_stok=None, harga_umkm_list=None):
     v = "\n".join(
         f"{x.get('kode')} -> {x.get('nama')} | jual {x.get('harga')} | asli {x.get('harga_asli', 0)} | {x.get('laporan')}"
         for x in varian
@@ -1394,8 +1401,13 @@ def prompt_asisten(perintah, df, varian, akun_nama, hari, df_stok=None):
         else:
             stok_ringkas = f"{len(df_stok)} baris, lokasi: {', '.join(lok_s) or '-'}"
 
+    menu_umkm = "\n".join(
+        f"{x.get('produk')} | {x.get('akun')} | {x.get('harga_asli')} | {x.get('harga_jual')}"
+        for x in (harga_umkm_list or [])
+    ) or "(belum ada)"
     return PROMPT_ASISTEN.format(
-        hari=hari, varian=v, produk=produk, akun=", ".join(akun_nama),
+        hari=hari,
+        menu_umkm=menu_umkm, varian=v, produk=produk, akun=", ".join(akun_nama),
         rentang=rentang, stok_ringkas=stok_ringkas, perintah=str(perintah)[:1500]
     )
 
@@ -1425,7 +1437,26 @@ def validasi_aksi(aksi_list, df, varian, df_stok=None):
             continue
         jenis = a.get("aksi")
         try:
-            if jenis == "alias":
+            if jenis == "atur_menu_umkm":
+                items = a.get("items") or []
+                bersih = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    produk = str(item.get("produk") or "").strip().upper()
+                    akun = str(item.get("akun") or "SEMUA").strip().upper()
+                    ha, hj = to_int(item.get("harga_asli")), to_int(item.get("harga_jual"))
+                    if produk and akun and ha >= 0 and hj > 0:
+                        bersih.append({"produk": produk, "akun": akun,
+                                       "harga_asli": ha, "harga_jual": hj})
+                if not bersih:
+                    hasil.append({"ok": False, "aksi": a,
+                                  "teks": "Menu harga UMKM ditolak: nama produk dan harga jual harus terbaca."})
+                else:
+                    hasil.append({"ok": True, "aksi": {"aksi": "atur_menu_umkm", "items": bersih},
+                                  "teks": f"Tambahkan/perbarui {len(bersih)} baris Menu Harga UMKM: " +
+                                          "; ".join(f"{x['produk']} ({x['akun']}) asli {x['harga_asli']:,} jual {x['harga_jual']:,}".replace(",", ".") for x in bersih)})
+            elif jenis == "alias":
                 kode = str(a.get("kode") or "").strip().upper()
                 tgt = _varian_by_nama(varian, a.get("nama_varian"))
                 if not kode or not tgt:

@@ -251,6 +251,40 @@ with st.sidebar:
                           help="Samakan dengan nama model di Google AI Studio.")
     st.caption("Data tersimpan sementara di server. Unduh cadangan secara berkala (tab Pengaturan & Cadangan).")
 
+    with st.expander("📘 Tata Cara Penggunaan AI", expanded=False):
+        st.markdown("""
+**1. Memasukkan daftar harga UMKM**
+
+Kirim daftar produk sekaligus. Contoh:
+```text
+Masukkan ke menu harga UMKM:
+Pia Ae modal 5000 jual 7000
+Bolen modal 3000 jual 4500
+Keripik pisang akun MANGLI modal 8000 jual 11000
+```
+AI akan membuat usulan baris untuk **Tabel Menu Harga UMKM**. Jika lokasi tidak disebutkan, AI akan bertanya atau memakai `SEMUA` hanya jika kamu menyatakan harganya berlaku di semua lokasi. Periksa lalu klik **Terapkan**.
+
+**2. Memasukkan atau mengelola data Kue**
+
+- Untuk transaksi kue, kirim foto nota atau gunakan tabel transaksi seperti biasa.
+- Untuk koreksi nama/kode yang sama, tulis: `CHP itu Chiffon Pandan`.
+- Untuk mengubah harga varian yang sudah ada, tulis: `Ubah harga ORI menjadi 38000`.
+- Produk/varian Kue baru perlu ditambahkan melalui tabel **Varian** di Pengaturan; sertakan kode, nama, harga jual, harga asli, dan laporan. AI tidak akan mengarang varian baru.
+
+**3. Stok masuk**
+
+Contoh:
+```text
+Stok baru Mangli 7 Desember
+ORI 15
+CP 10
+```
+
+**4. Penting**
+
+AI hanya menyiapkan usulan. Data baru berubah setelah kamu memeriksa dan menekan **Terapkan**. Jika nama produk, lokasi, atau harga tidak jelas, AI harus bertanya dulu.
+""")
+
     st.divider()
     st.header("Asisten AI")
     st.caption("Contoh: “CHX sama dengan CP”, “pindahkan Bolen ke UMKM”, "
@@ -269,9 +303,18 @@ with st.sidebar:
         b1, b2 = st.columns(2)
         if b1.button("Terapkan", type="primary", disabled=not t_ok, key="ap_ok"):
             for u in t_ok:
-                S.df, S.varian, S.hashes, _, S.df_stok = core.terapkan_aksi(
-                    S.df, S.varian, S.hashes, u["aksi"], df_stok=S.df_stok
-                )
+                if u["aksi"].get("aksi") == "atur_menu_umkm":
+                    for item in u["aksi"].get("items", []):
+                        kunci_menu = (item["produk"].upper(), item["akun"].upper())
+                        S.harga_umkm = [
+                            x for x in S.harga_umkm
+                            if (str(x.get("produk", "")).upper(), str(x.get("akun", "")).upper()) != kunci_menu
+                        ]
+                        S.harga_umkm.append(item)
+                else:
+                    S.df, S.varian, S.hashes, _, S.df_stok = core.terapkan_aksi(
+                        S.df, S.varian, S.hashes, u["aksi"], df_stok=S.df_stok
+                    )
             S.chat.append({"role": "assistant", "teks": f"Sudah diterapkan: {len(t_ok)} perubahan."})
             S.usulan = []
             S.ver += 1
@@ -306,7 +349,8 @@ with st.sidebar:
                 with genai.Client(api_key=kunci) as client:
                     it = client.interactions.create(
                         model=model,
-                        input=core.prompt_asisten(teks_p, S.df, S.varian, akun_nama, hari_ini(), df_stok=S.df_stok),
+                        input=core.prompt_asisten(teks_p, S.df, S.varian, akun_nama, hari_ini(),
+                                                  df_stok=S.df_stok, harga_umkm_list=S.harga_umkm),
                     )
                 d = core.dict_dari_interaction(it)
                 if not d:
