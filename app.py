@@ -393,6 +393,9 @@ t1, t_kue, t_umkm, t3 = st.tabs([
 
 
 def _sinkronkan_perubahan_tab(hasil_sub, sub_lama, kode_lap):
+    # Tabel kosong vs kosong = tidak ada perubahan (hindari rerun tanpa henti karena beda tipe kolom)
+    if len(hasil_sub) == 0 and len(sub_lama) == 0:
+        return
     kolom_cmp = core.KOLOM
     if not hasil_sub[kolom_cmp].reset_index(drop=True).equals(sub_lama[kolom_cmp].reset_index(drop=True)):
         if bulan_pilih != "Semua Bulan" and len(df_lengkap):
